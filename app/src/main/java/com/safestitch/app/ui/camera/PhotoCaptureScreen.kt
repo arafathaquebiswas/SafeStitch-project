@@ -1,5 +1,8 @@
 package com.safestitch.app.ui.camera
 
+import com.safestitch.app.util.ImageUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.compose.foundation.layout.Box
@@ -80,6 +83,8 @@ class PhotoCaptureViewModel(
     fun onSaved(file: File) {
         viewModelScope.launch {
             try {
+                // Camera files are several MB; shrink before saving so reports and uploads stay light.
+                withContext(Dispatchers.IO) { ImageUtils.compressForStorage(file) }
                 if (actionId != null) repository.addAfterFixPhoto(actionId, file.name) else repository.addPhoto(inspectionId, itemId, file.name)
                 channel.send(Event.Done)
             } catch (e: CancellationException) {

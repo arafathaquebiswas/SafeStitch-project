@@ -67,6 +67,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.safestitch.app.AppContainer
 import com.safestitch.app.R
 import com.safestitch.app.data.InspectionRepository
+import com.safestitch.app.data.NotAllowedException
 import com.safestitch.app.data.db.UserEntity
 import com.safestitch.app.domain.QrPayload
 import com.safestitch.app.qr.QrCodeAnalyzer
@@ -95,30 +96,38 @@ class ScanViewModel(
     var busy by mutableStateOf(false)
         private set
 
-    fun onCode(raw: String) {
-        if (busy) return
+    /**
+     * Handles a scanned or typed code. Returns false when the code was ignored because the previous one is
+     * still being handled (the camera scanner then keeps looking instead of stopping for good).
+     */
+    fun onCode(raw: String): Boolean {
+        if (busy) return false
         val code = QrPayload.parseCheckpointCode(raw)
         if (code == null) {
-            viewModelScope.launch { channel.send(Event.Invalid("That QR code does not contain a usable checkpoint code.")) }
-            return
+            val why = if (QrPayload.isForeignPayload(raw)) QrPayload.NOT_A_LABEL else "That code is empty or too long to be an equipment code."
+            viewModelScope.launch { channel.send(Event.Invalid(why)) }
+            return true
         }
         busy = true
         viewModelScope.launch {
             try {
                 val checkpoint = repository.findCheckpointByCode(code)
-                if (checkpoint == null) {
-                    channel.send(Event.NewCheckpoint(code))
-                } else {
-                    channel.send(Event.InspectionReady(repository.startOrResumeInspection(checkpoint.id, user.displayName, user.id)))
+                when {
+                    checkpoint != null -> channel.send(Event.InspectionReady(repository.startOrResumeInspectionAs(user, checkpoint.id)))
+                    user.role.canRegisterEquipment -> channel.send(Event.NewCheckpoint(code))
+                    else -> channel.send(Event.Invalid("No equipment with code $code is registered. Ask an admin to add it."))
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: NotAllowedException) {
+                channel.send(Event.Invalid(e.message.orEmpty()))
             } catch (e: Exception) {
-                channel.send(Event.Invalid("Could not open the checkpoint: ${e.message}"))
+                channel.send(Event.Invalid("Could not open the equipment: ${e.message}"))
             } finally {
                 busy = false
             }
         }
+        return true
     }
 
     /** Reads a QR code from a picture chosen with the system photo picker (works offline). */
@@ -166,7 +175,8 @@ fun ScanScreen(
 
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val mainExecutor = remember { ContextCompat.getMainExecutor(context) }
-    val analyzer = remember { QrCodeAnalyzer { text -> mainExecutor.execute { vm.onCode(text) } } }
+    lateinit var analyzer: QrCodeAnalyzer
+    analyzer = remember { QrCodeAnalyzer { text -> mainExecutor.execute { if (!vm.onCode(text)) analyzer.resume() } } }
     val analysis = remember {
         ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -195,7 +205,7 @@ fun ScanScreen(
                 is ScanViewModel.Event.NewCheckpoint -> onNewCheckpoint(event.code)
                 is ScanViewModel.Event.Invalid -> {
                     scope.launch { snackbar.showSnackbar(event.message) }
-                    delay(1_500)
+                    delay(2_500)
                     analyzer.resume()
                 }
             }
@@ -258,7 +268,8 @@ fun ScanScreen(
                 }
             }
             Text(
-                "Point the camera at the equipment's QR label. It opens the checklist automatically.",
+                "Point the camera at the equipment's QR label. It opens the checklist automatically. " +
+                    "Tap the picture to focus; pinch to zoom on a small or far-away label.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             OutlinedButton(

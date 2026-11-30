@@ -108,15 +108,17 @@ class ActionsViewModel(repository: InspectionRepository) : ViewModel() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ActionsScreen(container: AppContainer, onOpen: (Long) -> Unit) {
+fun ActionsScreen(container: AppContainer, user: UserEntity, onOpen: (Long) -> Unit) {
     val vm = viewModel { ActionsViewModel(container.repository) }
     val rows by vm.rows.collectAsStateWithLifecycle()
     val now = System.currentTimeMillis()
+    // Garment employees work only on what is assigned to them.
+    val onlyMine = !user.role.seesAllActions
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-        topBar = { TopAppBar(title = { Text("Corrective actions") }) },
+        topBar = { TopAppBar(title = { Text(if (onlyMine) "My corrective actions" else "Corrective actions") }) },
     ) { padding ->
-        val all = rows.orEmpty()
+        val all = rows.orEmpty().filter { !onlyMine || it.action.responsibleUserId == user.id }
         val shown = all.filter { vm.filter.matches(it, now) }
         LazyColumn(
             modifier = Modifier.fillMaxSize().testTag("actions-list"),
@@ -146,7 +148,14 @@ fun ActionsScreen(container: AppContainer, onOpen: (Long) -> Unit) {
             if (rows != null && all.isEmpty()) {
                 item {
                     Card(Modifier.fillMaxWidth()) {
-                        Text("No corrective actions yet. Every failed checklist item creates one when the inspection is submitted.", modifier = Modifier.padding(20.dp))
+                        Text(
+                            if (onlyMine) {
+                                "No corrective actions are assigned to you. When an inspector makes you responsible for a fix, it appears here."
+                            } else {
+                                "No corrective actions yet. Every failed checklist item creates one when the inspection is submitted."
+                            },
+                            modifier = Modifier.padding(20.dp).testTag("actions-empty"),
+                        )
                     }
                 }
             }
@@ -295,13 +304,23 @@ fun ActionDetailScreen(
                 Text("Admin's note: $it", style = MaterialTheme.typography.bodyMedium, color = LocalStatusColors.current.fail)
             }
 
+            // Garment employees may start and resolve only the fixes assigned to them (the repository checks this too).
+            val mayWork = user.role.seesAllActions || a.responsibleUserId == user.id
+            if (!mayWork && (a.status == ActionStatus.OPEN || a.status == ActionStatus.IN_PROGRESS)) {
+                Text(
+                    "This fix is assigned to ${a.responsibleName.ifBlank { "someone else" }}.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("action-not-yours"),
+                )
+            }
             when (a.status) {
-                ActionStatus.OPEN -> Button(
+                ActionStatus.OPEN -> if (mayWork) Button(
                     onClick = { vm.run("Work started (In progress).") { container.repository.startAction(a.id, user) } },
                     enabled = !vm.busy,
                     modifier = Modifier.fillMaxWidth().testTag("start-action"),
                 ) { Text("Start work") }
-                ActionStatus.IN_PROGRESS -> {
+                ActionStatus.IN_PROGRESS -> if (mayWork) {
                     OutlinedButton(onClick = { onAddAfterFixPhoto(a.inspectionId, a.id) }, modifier = Modifier.fillMaxWidth().testTag("after-fix-photo")) {
                         Text(if (afterFix.isEmpty()) "Add after-fix photo (optional)" else "Add another after-fix photo")
                     }

@@ -123,6 +123,17 @@ class AuthRepository(
         return null
     }
 
+    /** Gives an existing account a different role. Admins only; the last active admin keeps the admin role. */
+    suspend fun setRole(admin: UserEntity, userId: Long, role: UserRole): String? {
+        if (!admin.isAdmin) return "Only an admin can change roles."
+        val target = users.getById(userId) ?: return "Account not found."
+        if (target.role == role) return null
+        if (target.id == admin.id) return "You cannot change your own role. Ask another admin."
+        if (target.isAdmin && target.active && users.countActiveAdmins() <= 1) return "Keep at least one active admin."
+        users.update(target.copy(role = role))
+        return null
+    }
+
     private suspend fun insertUser(displayName: String, username: String, role: UserRole, password: String): String? {
         if (displayName.isBlank()) return "Enter the person's name."
         Usernames.problem(username)?.let { return it }

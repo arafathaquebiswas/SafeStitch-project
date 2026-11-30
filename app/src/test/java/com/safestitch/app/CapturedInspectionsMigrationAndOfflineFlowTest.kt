@@ -112,7 +112,8 @@ class CapturedInspectionsMigrationAndOfflineFlowTest {
     @Test
     fun upgradedFileOpensThroughSafeStitchDatabaseWithExistingDataAndCapturedInspectionsIntact() = runBlocking {
         createVersion1(ROOM_DB)
-        val roomDb = Room.databaseBuilder(context, SafeStitchDatabase::class.java, ROOM_DB).build()
+        val roomDb = Room.databaseBuilder(context, SafeStitchDatabase::class.java, ROOM_DB)
+            .addMigrations(*SafeStitchDatabase.MIGRATIONS).build()
         try {
             val details = roomDb.inspectionDao().get(1)
             assertNotNull(details)

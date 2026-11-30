@@ -1,5 +1,11 @@
 package com.safestitch.app.ui.chat
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -115,6 +121,11 @@ class ChatViewModel(
         _messages.value = listOf(chatService.initialGreeting(_selectedPersona.value))
     }
 
+    fun microphoneDenied() {
+        _lastTranscriptionStatus.value =
+            "Microphone permission is off. Allow it in Settings › Apps › SafeStitch › Permissions to dictate a message."
+    }
+
     fun toggleMicRecording(contextHint: String = "") {
         if (_isTranscribingAudio.value) return
         if (!_isRecordingAudio.value) {
@@ -198,7 +209,22 @@ fun GeminiChatScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
+    // Android asks for the microphone at run time; without it the recorder only captures silence.
+    val appContext = LocalContext.current
+    val askMicPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            chatViewModel.toggleMicRecording(contextHint = checkpoints.firstOrNull()?.code.orEmpty())
+        } else {
+            chatViewModel.microphoneDenied()
+        }
+    }
+
     fun toggleMicRecording() {
+        val micAllowed = ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!isRecordingAudio && !micAllowed) {
+            askMicPermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
         chatViewModel.toggleMicRecording(
             contextHint = checkpoints.firstOrNull()?.code.orEmpty(),
         )

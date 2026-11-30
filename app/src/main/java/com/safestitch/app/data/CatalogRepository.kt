@@ -9,6 +9,7 @@ import com.safestitch.app.data.db.FloorEntity
 import com.safestitch.app.data.db.SafeStitchDatabase
 import com.safestitch.app.data.db.TemplateQuestionEntity
 import com.safestitch.app.domain.CheckpointType
+import com.safestitch.app.domain.ChecklistQuestion
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -68,7 +69,7 @@ class CatalogRepository(private val database: SafeStitchDatabase) {
 
     fun observeQuestions(type: CheckpointType): Flow<List<TemplateQuestionEntity>> = questions.observeForType(type)
 
-    suspend fun addQuestion(type: CheckpointType, section: String, question: String, critical: Boolean): Long {
+    suspend fun addQuestion(type: CheckpointType, section: String, question: String, critical: Boolean, photoRequired: Boolean = false): Long {
         require(section.isNotBlank() && question.isNotBlank()) { "Enter a section and a question." }
         return database.withTransaction {
             questions.insert(
@@ -78,9 +79,43 @@ class CatalogRepository(private val database: SafeStitchDatabase) {
                     section = section.trim(),
                     question = question.trim(),
                     critical = critical,
+                    photoRequired = photoRequired,
                 ),
             )
         }
+    }
+
+    /** Every question of every equipment type, in order, for a JSON file (see [ChecklistJson]). */
+    suspend fun exportQuestions(): List<ChecklistQuestion> = CheckpointType.entries.flatMap { type ->
+        questions.allForType(type).map {
+            ChecklistQuestion(type.name, it.section, it.question, it.critical, it.photoRequired, it.active)
+        }
+    }
+
+    /**
+     * Loads questions from a JSON file. For each equipment type in the file, its current questions are switched off
+     * (kept, never deleted) and the file's questions become that type's checklist, in file order.
+     * Types not in the file are left alone. Returns how many questions were loaded. New inspections use them.
+     */
+    suspend fun importQuestions(imported: List<ChecklistQuestion>): Int = database.withTransaction {
+        imported.groupBy { CheckpointType.valueOf(it.type) }.forEach { (type, list) ->
+            val current = questions.allForType(type)
+            questions.updateAll(current.map { it.copy(active = false) })
+            list.forEachIndexed { index, q ->
+                questions.insert(
+                    TemplateQuestionEntity(
+                        type = type,
+                        position = current.size + index,
+                        section = q.section.trim(),
+                        question = q.question.trim(),
+                        critical = q.critical,
+                        active = q.active,
+                        photoRequired = q.photoRequired,
+                    ),
+                )
+            }
+        }
+        imported.size
     }
 
     suspend fun updateQuestion(question: TemplateQuestionEntity) {

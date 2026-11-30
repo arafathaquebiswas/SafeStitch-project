@@ -1,5 +1,7 @@
 package com.safestitch.app.pdf
 
+import android.text.TextUtils
+import com.safestitch.app.data.ReportBranding
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
@@ -38,6 +40,8 @@ class ReportPdfWriter(
     private val appVersion: String,
     private val zone: ZoneId = ZoneId.systemDefault(),
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Company name, logo and footer line set by an admin (Admin tools › Report branding). */
+    private val branding: ReportBranding = ReportBranding.DEFAULT,
 ) {
     private val dateFormat = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.ENGLISH)
     private val dayFormat = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
@@ -48,9 +52,10 @@ class ReportPdfWriter(
         try {
             val inspection = details.inspection
             val generatedAt = format(clock())
+            val footer = branding.footerText.ifBlank { "SafeStitch $appVersion" }
             val pager = PdfPager(document) { page ->
-                "SafeStitch $appVersion  ·  Report R${inspection.id}  ·  ${details.equipmentCode}  ·  " +
-                    "Generated offline $generatedAt  ·  Page $page"
+                "$footer  ·  Report R${inspection.id}  ·  ${details.equipmentCode}  ·  " +
+                    "Generated $generatedAt  ·  Page $page"
             }
             pager.newPage()
             drawTitle(pager, details)
@@ -118,8 +123,26 @@ class ReportPdfWriter(
         val c = pager.canvas
         val top = pager.y
         c.drawRoundRect(RectF(pager.left, top, pager.right, top + 54f), 6f, 6f, PdfStyle.fill(PdfStyle.BRAND))
-        c.drawText("SafeStitch", pager.left + 14f, top + 25f, PdfStyle.text(20f, Color.WHITE, bold = true))
-        c.drawText("Inspection report", pager.left + 14f, top + 43f, PdfStyle.text(11f, Color.WHITE))
+        var textLeft = pager.left + 14f
+        // Company logo on a white tile at the left of the title bar, aspect ratio kept.
+        val logo = branding.logoFile?.let { runCatching { ImageUtils.decodeSampled(it, LOGO_PIXELS) }.getOrNull() }
+        if (logo != null) {
+            val tile = RectF(pager.left + 7f, top + 7f, pager.left + 47f, top + 47f)
+            c.drawRoundRect(tile, 5f, 5f, PdfStyle.fill(Color.WHITE))
+            val scale = minOf((tile.width() - 6f) / logo.width, (tile.height() - 6f) / logo.height)
+            val w = logo.width * scale
+            val h = logo.height * scale
+            val dest = RectF(tile.centerX() - w / 2, tile.centerY() - h / 2, tile.centerX() + w / 2, tile.centerY() + h / 2)
+            c.drawBitmap(logo, null, dest, Paint(Paint.FILTER_BITMAP_FLAG))
+            logo.recycle()
+            textLeft = tile.right + 10f
+        }
+        // Long company names shrink, then are shortened, so they never run into the report number.
+        val titlePaint = PdfStyle.text(20f, Color.WHITE, bold = true)
+        val titleWidth = pager.right - 150f - textLeft
+        while (titlePaint.measureText(branding.companyName) > titleWidth && titlePaint.textSize > 12f) titlePaint.textSize -= 1f
+        c.drawText(TextUtils.ellipsize(branding.companyName, titlePaint, titleWidth, TextUtils.TruncateAt.END).toString(), textLeft, top + 25f, titlePaint)
+        c.drawText("Inspection report", textLeft, top + 43f, PdfStyle.text(11f, Color.WHITE))
         val right = PdfStyle.text(11f, Color.WHITE, bold = true).apply { textAlign = Paint.Align.RIGHT }
         c.drawText("Report R${details.inspection.id}", pager.right - 14f, top + 25f, right)
         val rightSmall = PdfStyle.text(9f, Color.WHITE).apply { textAlign = Paint.Align.RIGHT }
@@ -376,5 +399,6 @@ class ReportPdfWriter(
     private companion object {
         /** Longest edge of photos embedded in the PDF; keeps reports small enough to email. */
         const val MAX_PHOTO_PIXELS = 900
+        const val LOGO_PIXELS = 256
     }
 }

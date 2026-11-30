@@ -1,7 +1,12 @@
 package com.safestitch.app.ui.camera
 
+import android.annotation.SuppressLint
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
+import java.util.concurrent.TimeUnit
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCase
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -58,10 +63,12 @@ fun CameraPreview(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val boundCamera = remember { arrayOfNulls<Camera>(1) }
     val previewView = remember {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            enableTapToFocusAndPinchToZoom { boundCamera[0] }
         }
     }
     val preview = remember { Preview.Builder().build() }
@@ -113,6 +120,7 @@ fun CameraPreview(
             }
             provider.unbind(preview, *useCases.toTypedArray())
             val camera = provider.bindToLifecycle(lifecycleOwner, selector, preview, *useCases.toTypedArray())
+            boundCamera[0] = camera
             onCameraReady(camera)
         } catch (e: CancellationException) {
             throw e
@@ -123,8 +131,46 @@ fun CameraPreview(
 
     DisposableEffect(lifecycleOwner, useCases) {
         onDispose {
+            boundCamera[0] = null
             providerHolder[0]?.unbind(preview, *useCases.toTypedArray())
         }
+    }
+}
+
+/**
+ * Tap the viewfinder to focus there (small QR stickers up close are often out of focus on phones),
+ * pinch to zoom in on a label that is far away. Cameras without these features simply ignore the request.
+ */
+@SuppressLint("ClickableViewAccessibility")
+private fun PreviewView.enableTapToFocusAndPinchToZoom(camera: () -> Camera?) {
+    val pinch = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val cam = camera() ?: return false
+                val zoom = cam.cameraInfo.zoomState.value ?: return false
+                val ratio = (zoom.zoomRatio * detector.scaleFactor).coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio)
+                cam.cameraControl.setZoomRatio(ratio)
+                return true
+            }
+        },
+    )
+    var pinched = false
+    setOnTouchListener { view, event ->
+        pinch.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> pinched = false
+            MotionEvent.ACTION_POINTER_DOWN -> pinched = true
+            MotionEvent.ACTION_UP -> if (!pinched) {
+                camera()?.let { cam ->
+                    val point = meteringPointFactory.createPoint(event.x, event.y)
+                    val action = FocusMeteringAction.Builder(point).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
+                    cam.cameraControl.startFocusAndMetering(action)
+                }
+                view.performClick()
+            }
+        }
+        true
     }
 }
 

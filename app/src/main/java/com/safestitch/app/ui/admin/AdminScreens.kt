@@ -87,16 +87,30 @@ fun AdminScreen(
     onSync: () -> Unit,
     onEquipment: () -> Unit,
     onSqlDatabase: () -> Unit = {},
+    onBranding: () -> Unit = {},
 ) {
     Scaffold(topBar = { TopAppBar(title = { Text("Admin tools") }, navigationIcon = { BackButton(onBack) }) }) { padding ->
         Column(
             Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            AdminEntry("Users", "Add inspectors and admins, reset passwords, deactivate accounts.", R.drawable.ic_person, "admin-users", onUsers)
+            AdminEntry(
+                "Users",
+                "Add admins, inspectors, security officers and garment employees; change roles, reset passwords, deactivate.",
+                R.drawable.ic_person,
+                "admin-users",
+                onUsers,
+            )
             AdminEntry("Locations", "Factory › building › floor › area.", R.drawable.ic_location, "admin-locations", onLocations)
             AdminEntry("Equipment", "Add, edit and print QR labels for equipment.", R.drawable.ic_qr_scan, "admin-equipment", onEquipment)
-            AdminEntry("Checklist questions", "Add, edit, reorder or switch off questions per equipment type.", R.drawable.ic_edit, "admin-checklists", onChecklists)
+            AdminEntry(
+                "Checklist questions",
+                "Add, edit, reorder or switch off inspection points; mark photos as required; import or export them as JSON.",
+                R.drawable.ic_edit,
+                "admin-checklists",
+                onChecklists,
+            )
+            AdminEntry("Report branding", "Company name, logo and footer on every PDF report.", R.drawable.ic_assignment, "admin-branding", onBranding)
             AdminEntry("SQL Database", "Inspect SQLite / Room tables, schemas, row counts and run SQL SELECT queries.", R.drawable.ic_history, "admin-sql-database", onSqlDatabase)
             AdminEntry("Sync", "Optional: upload inspections and corrective actions to your server when online.", R.drawable.ic_sync, "admin-sync", onSync)
         }
@@ -130,6 +144,34 @@ fun UsersScreen(container: AppContainer, admin: UserEntity, onBack: () -> Unit) 
     val scope = rememberCoroutineScope()
     var adding by remember { mutableStateOf(false) }
     var resetting by remember { mutableStateOf<UserEntity?>(null) }
+    var changingRole by remember { mutableStateOf<UserEntity?>(null) }
+
+    changingRole?.let { target ->
+        var role by remember(target.id) { mutableStateOf(target.role) }
+        var busy by remember { mutableStateOf(false) }
+        AlertDialog(
+            modifier = Modifier.semantics { testTagsAsResourceId = true },
+            onDismissRequest = { if (!busy) changingRole = null },
+            title = { Text("Role for ${target.displayName}") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) { RoleChoices(selected = role, onSelect = { role = it }) } },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            val error = container.auth.setRole(admin, target.id, role)
+                            busy = false
+                            changingRole = null
+                            snackbar.showSnackbar(error ?: "${target.displayName} is now ${role.label.lowercase()}.")
+                        }
+                    },
+                    modifier = Modifier.testTag("role-save"),
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { changingRole = null }, enabled = !busy) { Text("Cancel") } },
+        )
+    }
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("Users") }, navigationIcon = { BackButton(onBack) }) },
@@ -156,6 +198,9 @@ fun UsersScreen(container: AppContainer, admin: UserEntity, onBack: () -> Unit) 
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = { resetting = user }) { Text("Reset password") }
+                            if (user.id != admin.id) {
+                                TextButton(onClick = { changingRole = user }, modifier = Modifier.testTag("change-role-${user.username}")) { Text("Change role") }
+                            }
                             if (user.id != admin.id) {
                                 TextButton(onClick = {
                                     scope.launch {
@@ -194,15 +239,7 @@ fun UsersScreen(container: AppContainer, admin: UserEntity, onBack: () -> Unit) 
                         modifier = Modifier.fillMaxWidth().testTag("user-name"),
                     )
                     UsernameField(username, { username = it }, "user-username")
-                    UserRole.entries.forEach { option ->
-                        Row(
-                            Modifier.fillMaxWidth().selectable(role == option, onClick = { role = option }, role = Role.RadioButton).testTag("user-role-${option.name}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = role == option, onClick = null)
-                            Text(option.label, modifier = Modifier.padding(start = 8.dp))
-                        }
-                    }
+                    RoleChoices(selected = role, onSelect = { role = it })
                     PasswordField(password, { password = it }, "Password (8+ characters)", "user-password", ImeAction.Next)
                     PasswordField(confirm, { confirm = it }, "Repeat password", "user-confirm", ImeAction.Done)
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("user-error")) }
@@ -604,3 +641,26 @@ fun SqlDatabaseScreen(container: AppContainer, onBack: () -> Unit) {
     }
 }
 
+
+/** The four roles, each with what it may do, as radio buttons (adding a user and changing a role). */
+@Composable
+private fun RoleChoices(selected: UserRole, onSelect: (UserRole) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        UserRole.entries.forEach { option ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .selectable(selected == option, onClick = { onSelect(option) }, role = Role.RadioButton)
+                    .testTag("user-role-${option.name}")
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                RadioButton(selected = selected == option, onClick = null)
+                Column(Modifier.padding(start = 8.dp)) {
+                    Text(option.label, style = MaterialTheme.typography.bodyLarge)
+                    Text(option.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}

@@ -1,5 +1,13 @@
 package com.safestitch.app.ui.admin
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.ui.platform.LocalContext
+import com.safestitch.app.domain.ChecklistJson
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -62,9 +70,55 @@ fun ChecklistEditorScreen(container: AppContainer, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<TemplateQuestionEntity?>(null) }
     var adding by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val snackbar = remember { SnackbarHostState() }
+
+    // Inspection points as a simple JSON file: export, edit on a computer, import back (see ChecklistJson).
+    val exportJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val message = runCatching {
+                    val text = ChecklistJson.encode(container.catalog.exportQuestions())
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } ?: error("Could not open the file.")
+                    }
+                    "Checklist saved as JSON."
+                }.getOrElse { "Could not save the file: ${it.message}" }
+                snackbar.showSnackbar(message)
+            }
+        }
+    }
+    val importJson = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val message = runCatching {
+                    val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
+                        ?: error("Could not read the file.")
+                    require(bytes.size <= 1_000_000) { "The file is too large for a checklist (over 1 MB)." }
+                    val count = container.catalog.importQuestions(ChecklistJson.decode(bytes.decodeToString()))
+                    "Loaded $count questions. New inspections use them; the previous questions were switched off."
+                }.getOrElse { it.message ?: "Could not load the file." }
+                snackbar.showSnackbar(message)
+            }
+        }
+    }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Checklist questions") }, navigationIcon = { BackButton(onBack) }) },
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Checklist questions") },
+                navigationIcon = { BackButton(onBack) },
+                actions = {
+                    TextButton(onClick = { importJson.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, modifier = Modifier.testTag("questions-import")) {
+                        Text("Import")
+                    }
+                    TextButton(onClick = { exportJson.launch("safestitch-checklist.json") }, modifier = Modifier.testTag("questions-export")) {
+                        Text("Export")
+                    }
+                },
+            )
+        },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { adding = true },
@@ -100,6 +154,7 @@ fun ChecklistEditorScreen(container: AppContainer, onBack: () -> Unit) {
                         Text(q.section, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         Text("${index + 1}. ${q.question}", style = MaterialTheme.typography.bodyLarge)
                         if (q.critical) Text("Critical", style = MaterialTheme.typography.labelMedium, color = LocalStatusColors.current.fail)
+                        if (q.photoRequired) Text("Photo required", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { scope.launch { container.catalog.moveQuestion(q, up = true) } }, enabled = index > 0) {
                                 Icon(painterResource(R.drawable.ic_arrow_up), contentDescription = "Move up")
@@ -128,6 +183,7 @@ fun ChecklistEditorScreen(container: AppContainer, onBack: () -> Unit) {
         var section by rememberSaveable(existing?.id) { mutableStateOf(existing?.section ?: questions.lastOrNull()?.section.orEmpty()) }
         var text by rememberSaveable(existing?.id) { mutableStateOf(existing?.question.orEmpty()) }
         var critical by rememberSaveable(existing?.id) { mutableStateOf(existing?.critical ?: false) }
+        var photoRequired by rememberSaveable(existing?.id) { mutableStateOf(existing?.photoRequired ?: false) }
         AlertDialog(
             modifier = Modifier.semantics { testTagsAsResourceId = true },
             onDismissRequest = { adding = false; editing = null },
@@ -154,6 +210,10 @@ fun ChecklistEditorScreen(container: AppContainer, onBack: () -> Unit) {
                         Checkbox(checked = critical, onCheckedChange = { critical = it }, modifier = Modifier.testTag("question-critical"))
                         Text("Critical (a fail fails the whole checkpoint)")
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = photoRequired, onCheckedChange = { photoRequired = it }, modifier = Modifier.testTag("question-photo-required"))
+                        Text("Photo required (the inspection can't be submitted without it, unless N/A)")
+                    }
                 }
             },
             confirmButton = {
@@ -162,9 +222,11 @@ fun ChecklistEditorScreen(container: AppContainer, onBack: () -> Unit) {
                     onClick = {
                         scope.launch {
                             if (existing == null) {
-                                container.catalog.addQuestion(type, section, text, critical)
+                                container.catalog.addQuestion(type, section, text, critical, photoRequired)
                             } else {
-                                container.catalog.updateQuestion(existing.copy(section = section, question = text, critical = critical))
+                                container.catalog.updateQuestion(
+                                    existing.copy(section = section, question = text, critical = critical, photoRequired = photoRequired),
+                                )
                             }
                             adding = false
                             editing = null

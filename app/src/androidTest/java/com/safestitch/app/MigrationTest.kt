@@ -1,7 +1,10 @@
 package com.safestitch.app
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.room.testing.MigrationTestHelper
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
@@ -111,7 +114,8 @@ class MigrationTest {
     @Test
     fun upgradedFileOpensThroughTheAppsRoomDatabaseWithInspectionAndEvidenceIntact() = runBlocking {
         createVersion1(ROOM_DB)
-        helper.closeWhenFinished(Room.databaseBuilder(context, SafeStitchDatabase::class.java, ROOM_DB).build().also { roomDb ->
+        helper.closeWhenFinished(Room.databaseBuilder(context, SafeStitchDatabase::class.java, ROOM_DB)
+            .addMigrations(*SafeStitchDatabase.MIGRATIONS).build().also { roomDb ->
             val details = roomDb.inspectionDao().get(1)
             assertNotNull(details)
             details!!
@@ -129,8 +133,125 @@ class MigrationTest {
         })
     }
 
+    /**
+     * A database exactly as an early version-2 build left it on a phone: built from that build's exported
+     * schema (copied from git history into the test assets), stamped version 2 with its own identity hash.
+     * Before version 3 the app refused to open these and closed on launch.
+     */
+    private fun createLegacyVersion2(name: String, schemaAsset: String) {
+        val schema = InstrumentationRegistry.getInstrumentation().context.assets.open(schemaAsset).bufferedReader().use { it.readText() }
+            .let { JSONObject(it).getJSONObject("database") }
+        context.deleteDatabase(name)
+        val file = context.getDatabasePath(name).also { it.parentFile?.mkdirs() }
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            val entities = schema.getJSONArray("entities")
+            for (i in 0 until entities.length()) {
+                val entity = entities.getJSONObject(i)
+                val table = entity.getString("tableName")
+                db.execSQL(entity.getString("createSql").replace("\${TABLE_NAME}", table))
+                val indices = entity.optJSONArray("indices") ?: JSONArray()
+                for (j in 0 until indices.length()) db.execSQL(indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", table))
+            }
+            val setup = schema.getJSONArray("setupQueries")
+            for (i in 0 until setup.length()) db.execSQL(setup.getString(i))
+            // Columns every version-2 layout has.
+            db.execSQL("INSERT INTO users (id, username, displayName, role, passwordHash, active, createdAt) VALUES (1, 'rina', 'Rina Akter', 'INSPECTOR', 'x', 1, 1000)")
+            db.execSQL("INSERT INTO checkpoints (id, code, name, area, type, createdAt) VALUES (1, 'FE-12', 'Extinguisher 12', 'Stair B', 'FIRE_EXTINGUISHER', 1000)")
+            db.execSQL(
+                "INSERT INTO inspections (id, checkpointId, inspectorName, siteName, startedAt, completedAt, generalNotes, reportFileName, inspectorUserId, updatedAt) " +
+                    "VALUES (1, 1, 'Rina Akter', 'Unit 3', 2000, 3000, 'Checked', 'report1.pdf', 1, 3000)",
+            )
+            db.execSQL(
+                "INSERT INTO checklist_items (id, inspectionId, position, section, question, critical, result, note, priority, dueAt) " +
+                    "VALUES (1, 1, 0, 'Fire', 'Gauge in the green', 1, 'FAIL', 'Gauge in red', 'CRITICAL', 90000)",
+            )
+            db.execSQL("INSERT INTO photos (id, inspectionId, itemId, fileName, takenAt) VALUES (1, 1, 1, 'IMG_evidence_1.jpg', 2500)")
+            db.execSQL(
+                "INSERT INTO corrective_actions (id, inspectionId, itemId, description, priority, dueAt, status, createdAt, updatedAt) " +
+                    "VALUES (1, 1, 1, 'Gauge in red', 'CRITICAL', 90000, 'OPEN', 3000, 3000)",
+            )
+            db.version = 2
+        }
+    }
+
+    @Test
+    fun earliestVersion2PhoneDatabaseIsRepairedWithoutLosingData() {
+        createLegacyVersion2(HELPER_DB, LEGACY_FE04F3EC)
+        val db = helper.runMigrationsAndValidate(HELPER_DB, 3, true, *SafeStitchDatabase.MIGRATIONS)
+
+        assertEquals("report1.pdf", db.string("SELECT reportFileName FROM inspections WHERE id = 1"))
+        assertEquals("Checked", db.string("SELECT generalNotes FROM inspections WHERE id = 1"))
+        assertEquals("IMG_evidence_1.jpg", db.string("SELECT fileName FROM photos WHERE id = 1"))
+        assertEquals("Gauge in red", db.string("SELECT description FROM corrective_actions WHERE id = 1"))
+        // New columns are filled the way the app fills them.
+        assertEquals("FE-12", db.string("SELECT equipmentCode FROM inspections WHERE id = 1"))
+        assertEquals("Extinguisher 12", db.string("SELECT equipmentName FROM inspections WHERE id = 1"))
+        assertEquals("FIRE_EXTINGUISHER", db.string("SELECT equipmentType FROM inspections WHERE id = 1"))
+        assertEquals(2000, db.long("SELECT timestamp FROM inspections WHERE id = 1"))
+        assertEquals("Rina Akter", db.string("SELECT responsibleName FROM checklist_items WHERE id = 1"))
+        assertEquals("Rina Akter", db.string("SELECT createdByName FROM corrective_actions WHERE id = 1"))
+        assertEquals("Rina Akter", db.string("SELECT responsibleName FROM corrective_actions WHERE id = 1"))
+        // Tables that build did not have now exist (the action got its "created" history entry).
+        assertEquals(1, db.long("SELECT COUNT(*) FROM action_events WHERE actionId = 1"))
+        assertEquals(3, db.long("SELECT COUNT(*) FROM captured_inspections"))
+        db.close()
+    }
+
+    @Test
+    fun nov9Version2PhoneDatabaseThatCrashedTheAppIsRepaired() {
+        createLegacyVersion2(HELPER_DB, LEGACY_5DE8D7C2)
+        val db = helper.runMigrationsAndValidate(HELPER_DB, 3, true, *SafeStitchDatabase.MIGRATIONS)
+
+        assertEquals(2000, db.long("SELECT timestamp FROM inspections WHERE id = 1"))
+        assertEquals("", db.string("SELECT statusTags FROM inspections WHERE id = 1"))
+        assertEquals("Gauge in red", db.string("SELECT description FROM corrective_actions WHERE id = 1"))
+        // action_events already existed in this layout: nothing is invented.
+        assertEquals(0, db.long("SELECT COUNT(*) FROM action_events"))
+        assertEquals(3, db.long("SELECT COUNT(*) FROM captured_inspections"))
+        db.close()
+    }
+
+    @Test
+    fun finalVersion2DatabaseIsLeftAsItIs() {
+        helper.createDatabase(HELPER_DB, 2).apply {
+            execSQL("INSERT INTO captured_inspections (id, timestamp, imagePath, statusTags) VALUES (1, 5000, 'photos/a.jpg', 'PASS')")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate(HELPER_DB, 3, true, *SafeStitchDatabase.MIGRATIONS)
+        assertEquals(1, db.long("SELECT COUNT(*) FROM captured_inspections"))
+        assertEquals("PASS", db.string("SELECT statusTags FROM captured_inspections WHERE id = 1"))
+        db.close()
+    }
+
+    @Test
+    fun version3GetsPhotoRequiredSwitchedOffForExistingQuestionsAndItems() {
+        helper.createDatabase(HELPER_DB, 3).apply {
+            execSQL("INSERT INTO template_questions (id, type, position, section, question, critical, active) VALUES (1, 'BOILER', 0, 'Valves', 'Safety valve tested', 1, 1)")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate(HELPER_DB, 4, true, *SafeStitchDatabase.MIGRATIONS)
+        assertEquals("Safety valve tested", db.string("SELECT question FROM template_questions WHERE id = 1"))
+        assertEquals(0, db.long("SELECT photoRequired FROM template_questions WHERE id = 1"))
+        db.close()
+    }
+
+    @Test
+    fun repairedPhoneDatabaseOpensThroughTheAppsRoomDatabase() = runBlocking {
+        createLegacyVersion2(ROOM_DB, LEGACY_5DE8D7C2)
+        helper.closeWhenFinished(Room.databaseBuilder(context, SafeStitchDatabase::class.java, ROOM_DB)
+            .addMigrations(*SafeStitchDatabase.MIGRATIONS).build().also { roomDb ->
+                val details = roomDb.inspectionDao().get(1)
+                assertNotNull(details)
+                assertEquals(1, details!!.photos.size)
+                assertEquals(1, details.actions.size)
+                assertEquals(3, roomDb.inspectionDao().observeCapturedInspections().first().size)
+            })
+    }
+
     private companion object {
         const val HELPER_DB = "disposable-migration-test.db"
         const val ROOM_DB = "disposable-upgrade-test.db"
+        const val LEGACY_FE04F3EC = "legacy-v2/v2-2026-11-09-fe04f3ec.json"
+        const val LEGACY_5DE8D7C2 = "legacy-v2/v2-2026-11-09-5de8d7c2.json"
     }
 }

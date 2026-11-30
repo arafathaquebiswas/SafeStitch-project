@@ -1,5 +1,6 @@
 package com.safestitch.app
 
+import com.safestitch.app.data.BrandingStore
 import android.content.Context
 import com.safestitch.app.data.AuthRepository
 import com.safestitch.app.data.CatalogRepository
@@ -25,5 +26,6 @@ class AppContainer(context: Context) {
         InspectionRepository(database, photoStorage).also { repo -> repo.onSyncableChange = { syncManager.requestSync() } }
     }
     val reportService: ReportService by lazy { ReportService(appContext, repository, photoStorage) }
+    val branding: BrandingStore by lazy { BrandingStore(appContext) }
     val syncManager: SyncManager by lazy { SyncManager(appContext, repository, catalog, photoStorage) }
 }

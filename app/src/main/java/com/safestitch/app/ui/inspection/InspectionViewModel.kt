@@ -124,7 +124,11 @@ class InspectionViewModel(
                     channel.send(Event.Completed)
                     return@enqueue
                 }
-                val problems = CompletionRules.problems(details.items.map { it.toOutcome() }, details.inspection.inspectorName)
+                val itemsWithPhoto = details.photos.mapNotNull { it.itemId }.toSet()
+                val problems = CompletionRules.problems(
+                    details.items.map { it.toOutcome(hasPhoto = it.id in itemsWithPhoto) },
+                    details.inspection.inspectorName,
+                )
                 if (problems.isNotEmpty()) {
                     completionProblems = problems
                     return@enqueue

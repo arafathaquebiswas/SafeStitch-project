@@ -1,7 +1,9 @@
 package com.safestitch.app.domain
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QrPayloadTest {
@@ -26,6 +28,23 @@ class QrPayloadTest {
         assertNull(QrPayload.parseCheckpointCode("SAFESTITCH:CP:"))
         assertNull(QrPayload.parseCheckpointCode("A".repeat(QrPayload.MAX_CODE_LENGTH + 1)))
         assertNull(QrPayload.parseCheckpointCode("AB\u0000CD"))
+    }
+
+    @Test
+    fun rejectsLinksAndOtherQrDataFormats() {
+        listOf(
+            "https://example.com/product/123",
+            "http://shop.example/FE-12",
+            "WIFI:S:Factory;T:WPA;P:secret;;",
+            "mailto:safety@example.com",
+            "tel:+8801000000000",
+            "BEGIN:VCARD",
+        ).forEach { raw ->
+            assertTrue(raw, QrPayload.isForeignPayload(raw))
+            assertNull(raw, QrPayload.parseCheckpointCode(raw))
+        }
+        assertFalse(QrPayload.isForeignPayload("SAFESTITCH:CP:FE-101"))
+        assertFalse(QrPayload.isForeignPayload("FE-0012"))
     }
 
     @Test

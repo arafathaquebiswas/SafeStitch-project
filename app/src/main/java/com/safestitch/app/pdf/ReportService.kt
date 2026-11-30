@@ -1,5 +1,6 @@
 package com.safestitch.app.pdf
 
+import com.safestitch.app.data.BrandingStore
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -31,6 +32,7 @@ class ReportService(
     private val photoStorage: PhotoStorage,
 ) {
     private val appContext = context.applicationContext
+    private val brandingStore = BrandingStore(appContext)
     private val reportsDir = File(context.filesDir, "reports")
     private val labelsDir = File(context.filesDir, "labels")
     private val equipmentPrefs = appContext.getSharedPreferences("safestitch_captured_equipment", Context.MODE_PRIVATE)
@@ -67,7 +69,9 @@ class ReportService(
         val target = File(reportsDir, name)
         val temp = File(reportsDir, "$name.part")
         try {
-            ReportPdfWriter(photoStorage, BuildConfig.VERSION_NAME).write(effective, temp)
+            ReportPdfWriter(photoStorage, BuildConfig.VERSION_NAME, branding = brandingStore.current()).write(effective, temp)
+            // Photos are stored losslessly by PdfDocument; re-encode them as JPEG so the report stays light.
+            PdfImageCompressor.compress(temp)
             if (target.exists() && !target.delete()) throw IOException("Could not replace $name")
             if (!temp.renameTo(target)) throw IOException("Could not save $name")
         } finally {

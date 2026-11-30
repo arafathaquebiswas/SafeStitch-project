@@ -108,6 +108,8 @@ data class TemplateQuestionEntity(
     val question: String,
     val critical: Boolean,
     @ColumnInfo(defaultValue = "1") val active: Boolean = true,
+    /** The inspector must attach a photo to this point before the inspection can be submitted (unless N/A). */
+    @ColumnInfo(defaultValue = "0") val photoRequired: Boolean = false,
 )
 
 // ---------------------------------------------------------------------------------------------
@@ -168,8 +170,11 @@ data class ChecklistItemEntity(
     val dueAt: Long? = null,
     val responsibleName: String? = null,
     val responsibleUserId: Long? = null,
+    /** Copied from the question when the inspection starts: a photo must be attached before submitting. */
+    @ColumnInfo(defaultValue = "0") val photoRequired: Boolean = false,
 ) {
-    fun toOutcome() = ItemOutcome(result = result, critical = critical, note = note, priority = priority, dueAt = dueAt)
+    fun toOutcome(hasPhoto: Boolean = true) =
+        ItemOutcome(result = result, critical = critical, note = note, priority = priority, dueAt = dueAt, photoRequired = photoRequired, hasPhoto = hasPhoto)
 }
 
 /**

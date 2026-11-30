@@ -251,6 +251,14 @@ private fun ChecklistItemCard(
                 Column(Modifier.weight(1f)) {
                     Text(item.question, style = MaterialTheme.typography.bodyLarge)
                     if (item.critical) Text("Critical item", style = MaterialTheme.typography.labelMedium, color = LocalStatusColors.current.fail)
+                    if (item.photoRequired && item.result != ItemResult.NOT_APPLICABLE) {
+                        Text(
+                            if (photos.isEmpty()) "Photo required" else "Photo required ✓",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (photos.isEmpty()) LocalStatusColors.current.fail else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("$tag-photo-required"),
+                        )
+                    }
                 }
             }
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {

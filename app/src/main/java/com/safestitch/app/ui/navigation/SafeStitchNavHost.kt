@@ -1,5 +1,6 @@
 package com.safestitch.app.ui.navigation
 
+import com.safestitch.app.ui.admin.ReportBrandingScreen
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
@@ -10,6 +11,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -60,9 +62,21 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val destination = backStack?.destination
-    val showBar = tabs.any { destination?.hasRoute(it.route::class) == true }
+    // Garment employees don't inspect, so they get no Inspect tab.
+    val visibleTabs = remember(user.role) { tabs.filter { it.route != InspectRoute || user.role.canInspect } }
+    val showBar = visibleTabs.any { destination?.hasRoute(it.route::class) == true }
 
     fun openInspection(id: Long, completed: Boolean) = nav.navigate(if (completed) ReportRoute(id) else InspectionRoute(id))
+
+    /**
+     * Goes to a bottom-bar tab exactly as tapping it does. Opening a tab screen from inside Home with a plain
+     * navigate() stacked it on Home, and the Home tab then kept reopening that screen instead of the dashboard.
+     */
+    fun switchTab(route: Any, restore: Boolean = true) = nav.navigate(route) {
+        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = restore
+    }
 
     Scaffold(
         modifier = modifier,
@@ -70,16 +84,10 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
         bottomBar = {
             if (showBar) {
                 NavigationBar {
-                    tabs.forEach { tab ->
+                    visibleTabs.forEach { tab ->
                         NavigationBarItem(
                             selected = destination?.hasRoute(tab.route::class) == true,
-                            onClick = {
-                                nav.navigate(tab.route) {
-                                    popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { switchTab(tab.route) },
                             icon = { Icon(painterResource(tab.icon), contentDescription = null) },
                             label = { Text(tab.label) },
                             modifier = Modifier.testTag(tab.tag),
@@ -95,15 +103,15 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
                     container = container,
                     user = user,
                     onScan = { nav.navigate(ScanRoute) },
-                    onFindEquipment = { nav.navigate(InspectRoute) { launchSingleTop = true } },
-                    onOpenActions = { nav.navigate(ActionsRoute) { launchSingleTop = true } },
+                    onFindEquipment = { switchTab(InspectRoute) },
+                    onOpenActions = { switchTab(ActionsRoute) },
                     onOpenCapturedInspections = { nav.navigate(CapturedInspectionsRoute) },
                     onOpenChecklistInspection = ::openInspection,
                     onOpenCapturedInspectionDetail = { id -> nav.navigate(CapturedInspectionDetailRoute(id)) },
-                    onNavigateToEquipmentHistory = { code ->
-                        nav.navigate(HistoryRoute(equipmentCode = code))
-                    },
+                    // A fresh History screen filtered to this code (not the History tab's last state).
+                    onNavigateToEquipmentHistory = { code -> switchTab(HistoryRoute(equipmentCode = code), restore = false) },
                     onOpenChat = { nav.navigate(GeminiChatRoute) },
+                    onRegisterEquipment = { code -> nav.navigate(CheckpointFormRoute(code = code)) },
                     onAdmin = { nav.navigate(AdminRoute) },
                     onSettings = { nav.navigate(SettingsRoute) },
                 )
@@ -119,7 +127,7 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
                 )
             }
             composable<ActionsRoute> {
-                ActionsScreen(container = container, onOpen = { nav.navigate(ActionDetailRoute(it)) })
+                ActionsScreen(container = container, user = user, onOpen = { nav.navigate(ActionDetailRoute(it)) })
             }
             composable<HistoryRoute> { entry ->
                 val route = entry.toRoute<HistoryRoute>()
@@ -221,8 +229,9 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
                     onLocations = { nav.navigate(LocationsRoute()) },
                     onChecklists = { nav.navigate(ChecklistEditorRoute) },
                     onSync = { nav.navigate(SyncRoute) },
-                    onEquipment = { nav.navigate(InspectRoute) { launchSingleTop = true } },
+                    onEquipment = { switchTab(InspectRoute) },
                     onSqlDatabase = { nav.navigate(SqlDatabaseRoute) },
+                    onBranding = { nav.navigate(ReportBrandingRoute) },
                 )
             }
             composable<UsersRoute> { UsersScreen(container = container, admin = user, onBack = { nav.popBackStack() }) }
@@ -241,6 +250,7 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
             composable<ChecklistEditorRoute> { ChecklistEditorScreen(container = container, onBack = { nav.popBackStack() }) }
             composable<SyncRoute> { SyncScreen(container = container, onBack = { nav.popBackStack() }) }
             composable<SqlDatabaseRoute> { SqlDatabaseScreen(container = container, onBack = { nav.popBackStack() }) }
+            composable<ReportBrandingRoute> { ReportBrandingScreen(container = container, onBack = { nav.popBackStack() }) }
             composable<GeminiChatRoute> { GeminiChatScreen(container = container, onBack = { nav.popBackStack() }) }
         }
     }

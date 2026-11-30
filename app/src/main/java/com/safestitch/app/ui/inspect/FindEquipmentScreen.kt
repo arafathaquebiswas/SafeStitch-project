@@ -87,7 +87,7 @@ class FindEquipmentViewModel(
         private set
 
     fun start(checkpoint: CheckpointEntity, user: UserEntity) = launchBusy {
-        channel.send(Event.InspectionReady(repository.startOrResumeInspection(checkpoint.id, user.displayName, user.id)))
+        channel.send(Event.InspectionReady(repository.startOrResumeInspectionAs(user, checkpoint.id)))
     }
 
     fun printLabels() = launchBusy {
@@ -162,9 +162,11 @@ fun FindEquipmentScreen(
     ) { padding ->
         val pathById = paths.associateBy { it.areaId }
         val q = vm.query.trim().lowercase(Locale.ROOT)
+        // A security officer patrols fire-safety equipment only, so the list shows just that.
         val filtered = equipment.orEmpty().filter { cp ->
             val path = cp.areaId?.let(pathById::get)
-            vm.selection.matches(path) &&
+            user.role.canInspect(cp.type) &&
+                vm.selection.matches(path) &&
                 (q.isEmpty() || listOf(cp.name, cp.code, cp.area, path?.label.orEmpty()).any { it.lowercase(Locale.ROOT).contains(q) })
         }
         LazyColumn(

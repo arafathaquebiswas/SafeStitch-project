@@ -1,6 +1,16 @@
 package com.safestitch.app.ui.dashboard
 
+import com.safestitch.app.util.ImageUtils
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import com.safestitch.app.data.inspectRefusal
+import kotlinx.coroutines.CancellationException
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Size
@@ -164,6 +174,7 @@ class DashboardViewModel(
 
     fun saveCapture(imagePath: String, statusTag: String) {
         viewModelScope.launch {
+            withContext(Dispatchers.IO) { ImageUtils.compressForStorage(File(imagePath)) }
             repository.recordCapturedInspection(
                 imagePath = imagePath,
                 statusTags = listOf(statusTag),
@@ -188,7 +199,7 @@ class DashboardViewModel(
     ) {
         val normalized = QrPayload.parseCheckpointCode(rawCode)
         if (normalized == null) {
-            onInvalid("Unrecognized QR or barcode payload.")
+            onInvalid(if (QrPayload.isForeignPayload(rawCode)) QrPayload.NOT_A_LABEL else "Unrecognized QR or barcode payload.")
             return
         }
         viewModelScope.launch {
@@ -197,11 +208,48 @@ class DashboardViewModel(
         }
     }
 
+    /** What the Home scanner found; the screen offers what the person's role allows (inspect, history, register). */
+    sealed interface HomeScanResult {
+        data class Known(val checkpoint: CheckpointEntity) : HomeScanResult
+        data class Unknown(val code: String) : HomeScanResult
+    }
+
+    var scanResult by mutableStateOf<HomeScanResult?>(null)
+        private set
+
+    fun clearScanResult() {
+        scanResult = null
+    }
+
+    /** Looks up a code from the live camera, a picture or a quick-scan chip and shows the choice for it. */
+    fun lookUpScannedCode(rawCode: String, onInvalid: (String) -> Unit) {
+        val normalized = QrPayload.parseCheckpointCode(rawCode)
+        if (normalized == null) {
+            onInvalid(if (QrPayload.isForeignPayload(rawCode)) QrPayload.NOT_A_LABEL else "Unrecognized QR or barcode payload.")
+            return
+        }
+        viewModelScope.launch {
+            val matched = repository.findCheckpointByCode(normalized)
+            scanResult = matched?.let { HomeScanResult.Known(it) } ?: HomeScanResult.Unknown(normalized)
+        }
+    }
+
+    fun startInspection(user: UserEntity, checkpointId: Long, onReady: (Long) -> Unit, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                onReady(repository.startOrResumeInspectionAs(user, checkpointId))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onError(e.message ?: "Could not start the inspection.")
+            }
+        }
+    }
+
     /** Decodes a QR code or 1D/2D barcode from an image selected on the dashboard. */
     fun scanEquipmentFromImage(
         context: Context,
         uri: Uri,
-        onIdentified: (equipmentCode: String, equipmentName: String?) -> Unit,
         onInvalid: (String) -> Unit,
     ) {
         viewModelScope.launch {
@@ -222,7 +270,7 @@ class DashboardViewModel(
             if (decoded == null) {
                 onInvalid("No QR code or barcode was found in that picture.")
             } else {
-                identifyEquipmentFromScan(decoded, onIdentified, onInvalid)
+                lookUpScannedCode(decoded, onInvalid)
             }
         }
     }
@@ -243,6 +291,7 @@ fun DashboardScreen(
     onOpenCapturedInspectionDetail: (capturedId: Long) -> Unit = {},
     onNavigateToEquipmentHistory: (equipmentCode: String) -> Unit = {},
     onOpenChat: () -> Unit = {},
+    onRegisterEquipment: (code: String) -> Unit = {},
 ) {
     val vm = viewModel { DashboardViewModel(container.repository, container.catalog, container.syncManager) }
     val stats by vm.stats.collectAsStateWithLifecycle()
@@ -284,11 +333,10 @@ fun DashboardScreen(
     zxingAnalyzer = remember {
         QrCodeAnalyzer { rawText ->
             mainExecutor.execute {
-                vm.identifyEquipmentFromScan(
+                // Scanning switched off: stay paused until the chip turns it back on (it calls resume()).
+                if (!scanEquipmentMode) return@execute
+                vm.lookUpScannedCode(
                     rawCode = rawText,
-                    onIdentified = { code, _ ->
-                        onNavigateToEquipmentHistory(code)
-                    },
                     onInvalid = { msg ->
                         scope.launch {
                             snackbar.showSnackbar(msg)
@@ -325,10 +373,50 @@ fun DashboardScreen(
             vm.scanEquipmentFromImage(
                 context = context,
                 uri = uri,
-                onIdentified = { code, _ -> onNavigateToEquipmentHistory(code) },
                 onInvalid = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
             )
         }
+    }
+
+    // Android 6+ asks for the microphone at run time; without it the recorder only captures silence.
+    val askMicPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            transcribeService.startMicrophoneRecording()
+            isRecordingVoiceNote = true
+        } else {
+            scope.launch { snackbar.showSnackbar("Allow the microphone to record a voice note (Settings › Apps › SafeStitch › Permissions).") }
+        }
+    }
+
+    vm.scanResult?.let { result ->
+        HomeScanDialog(
+            result = result,
+            user = user,
+            onClose = {
+                vm.clearScanResult()
+                zxingAnalyzer.resume()
+            },
+            onInspect = { checkpoint ->
+                vm.clearScanResult()
+                vm.startInspection(
+                    user = user,
+                    checkpointId = checkpoint.id,
+                    onReady = { id -> onOpenChecklistInspection(id, false) },
+                    onError = { msg ->
+                        scope.launch { snackbar.showSnackbar(msg) }
+                        zxingAnalyzer.resume()
+                    },
+                )
+            },
+            onHistory = { code ->
+                vm.clearScanResult()
+                onNavigateToEquipmentHistory(code)
+            },
+            onRegister = { code ->
+                vm.clearScanResult()
+                onRegisterEquipment(code)
+            },
+        )
     }
 
     val filteredCaptures = remember(capturedInspections, activeFilterTag) {
@@ -416,7 +504,11 @@ fun DashboardScreen(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    "Auto-identifies equipment via QR or barcode and opens its inspection history",
+                                    if (user.role.canInspect) {
+                                        "Scan an equipment QR label or barcode to inspect it or see its history. Tap the picture to focus."
+                                    } else {
+                                        "Take a hazard photo with the shutter, or scan an equipment label to see its history."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -539,7 +631,7 @@ fun DashboardScreen(
                                     ) {
                                         Text(
                                             text = cameraError
-                                                ?: "ZXing live: Point at QR or barcode to open equipment history, or tap shutter",
+                                                ?: "Point at an equipment QR label · tap to focus · shutter saves a hazard photo",
                                             color = Color.White,
                                             style = MaterialTheme.typography.labelSmall,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
@@ -606,9 +698,8 @@ fun DashboardScreen(
                                             checkpoints.forEach { cp ->
                                                 AssistChip(
                                                     onClick = {
-                                                        vm.identifyEquipmentFromScan(
+                                                        vm.lookUpScannedCode(
                                                             rawCode = QrPayload.forCheckpoint(cp.code),
-                                                            onIdentified = { code, _ -> onNavigateToEquipmentHistory(code) },
                                                             onInvalid = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
                                                         )
                                                     },
@@ -752,14 +843,16 @@ fun DashboardScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("Scan Equipment (QR / Barcode → Inspection History)")
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton(onClick = onScan, modifier = Modifier.weight(1f).testTag("dash-scan")) {
-                            Icon(painterResource(R.drawable.ic_qr_scan), null)
-                            Text("  Scan for Checklist")
-                        }
-                        OutlinedButton(onClick = onFindEquipment, modifier = Modifier.weight(1f).testTag("dash-find")) {
-                            Icon(painterResource(R.drawable.ic_search), null)
-                            Text("  Find equipment")
+                    if (user.role.canInspect) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedButton(onClick = onScan, modifier = Modifier.weight(1f).testTag("dash-scan")) {
+                                Icon(painterResource(R.drawable.ic_qr_scan), null)
+                                Text("  Scan for Checklist")
+                            }
+                            OutlinedButton(onClick = onFindEquipment, modifier = Modifier.weight(1f).testTag("dash-find")) {
+                                Icon(painterResource(R.drawable.ic_search), null)
+                                Text("  Find equipment")
+                            }
                         }
                     }
                     OutlinedButton(
@@ -801,8 +894,12 @@ fun DashboardScreen(
                                     enabled = !isTranscribingVoiceNote,
                                     onClick = {
                                         if (!isRecordingVoiceNote) {
-                                            transcribeService.startMicrophoneRecording()
-                                            isRecordingVoiceNote = true
+                                            if (hasMicPermission(context)) {
+                                                transcribeService.startMicrophoneRecording()
+                                                isRecordingVoiceNote = true
+                                            } else {
+                                                askMicPermission.launch(Manifest.permission.RECORD_AUDIO)
+                                            }
                                         } else {
                                             isRecordingVoiceNote = false
                                             isTranscribingVoiceNote = true
@@ -960,4 +1057,89 @@ private fun KpiCard(kpi: Kpi, modifier: Modifier) {
         }
     }
     if (kpi.onClick != null) Card(onClick = kpi.onClick, modifier = modifier) { content() } else Card(modifier) { content() }
+}
+
+private fun hasMicPermission(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+/**
+ * What to do with a scanned code. Registered equipment: start (or resume) its inspection when the person's role
+ * allows it, or open its history. Unknown code: register it as new equipment (admins and inspectors).
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun HomeScanDialog(
+    result: DashboardViewModel.HomeScanResult,
+    user: UserEntity,
+    onClose: () -> Unit,
+    onInspect: (CheckpointEntity) -> Unit,
+    onHistory: (String) -> Unit,
+    onRegister: (String) -> Unit,
+) {
+    val dialogModifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("home-scan-dialog")
+    when (result) {
+        is DashboardViewModel.HomeScanResult.Known -> {
+            val cp = result.checkpoint
+            val mayInspect = user.role.canInspect(cp.type)
+            AlertDialog(
+                modifier = dialogModifier,
+                onDismissRequest = onClose,
+                title = { Text(cp.name.ifBlank { cp.code }) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${cp.code} · ${cp.type.label}", style = MaterialTheme.typography.bodyMedium)
+                        if (cp.area.isNotBlank()) {
+                            Text(cp.area, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (!mayInspect) {
+                            Text(
+                                inspectRefusal(user.role, cp.type),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("home-scan-refusal"),
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (mayInspect) {
+                        TextButton(onClick = { onInspect(cp) }, modifier = Modifier.testTag("home-scan-inspect")) { Text("Start inspection") }
+                    } else {
+                        TextButton(onClick = { onHistory(cp.code) }, modifier = Modifier.testTag("home-scan-history")) { Text("View history") }
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = onClose, modifier = Modifier.testTag("home-scan-close")) { Text("Close") }
+                        if (mayInspect) {
+                            TextButton(onClick = { onHistory(cp.code) }, modifier = Modifier.testTag("home-scan-history")) { Text("History") }
+                        }
+                    }
+                },
+            )
+        }
+        is DashboardViewModel.HomeScanResult.Unknown -> AlertDialog(
+            modifier = dialogModifier,
+            onDismissRequest = onClose,
+            title = { Text("Equipment not registered") },
+            text = {
+                Text(
+                    "No equipment with code ${result.code} is on this phone yet. " +
+                        if (user.role.canRegisterEquipment) "Register it to inspect it." else "Ask an admin to add it.",
+                )
+            },
+            confirmButton = {
+                if (user.role.canRegisterEquipment) {
+                    TextButton(onClick = { onRegister(result.code) }, modifier = Modifier.testTag("home-scan-register")) { Text("Register equipment") }
+                } else {
+                    TextButton(onClick = onClose, modifier = Modifier.testTag("home-scan-close")) { Text("OK") }
+                }
+            },
+            dismissButton = {
+                if (user.role.canRegisterEquipment) {
+                    TextButton(onClick = onClose, modifier = Modifier.testTag("home-scan-close")) { Text("Close") }
+                }
+            },
+        )
+    }
 }

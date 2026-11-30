@@ -35,4 +35,5 @@ import kotlinx.serialization.Serializable
 @Serializable data object ChecklistEditorRoute
 @Serializable data object SyncRoute
 @Serializable data object SqlDatabaseRoute
+@Serializable data object ReportBrandingRoute
 @Serializable data object GeminiChatRoute

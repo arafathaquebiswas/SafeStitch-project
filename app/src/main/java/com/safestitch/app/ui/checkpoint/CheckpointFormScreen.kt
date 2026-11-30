@@ -120,7 +120,7 @@ class CheckpointFormViewModel(
                 } else {
                     val newId = repository.createCheckpoint(normalized, name, spot, type, location.areaId)
                     if (scannedCode != null) {
-                        channel.send(Event.InspectionReady(repository.startOrResumeInspection(newId, user.displayName, user.id)))
+                        channel.send(Event.InspectionReady(repository.startOrResumeInspectionAs(user, newId)))
                     } else {
                         channel.send(Event.Saved)
                     }

@@ -19,6 +19,7 @@ import com.safestitch.app.domain.FindingDefaults
 import com.safestitch.app.domain.ItemResult
 import com.safestitch.app.domain.Priority
 import com.safestitch.app.domain.QrPayload
+import com.safestitch.app.domain.UserRole
 import com.safestitch.app.pdf.CapturedEquipmentDetails
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -30,6 +31,17 @@ import java.util.Locale
 
 class DuplicateCheckpointCodeException(code: String) :
     Exception("Equipment with code $code already exists.")
+
+/** The signed-in person's role does not allow this; [message] says why, in words for the screen. */
+class NotAllowedException(message: String) : Exception(message)
+
+/** Why [role] may not inspect equipment of [type] (shown to the person who tried). */
+fun inspectRefusal(role: UserRole, type: CheckpointType): String = when (role) {
+    UserRole.EMPLOYEE -> "Garment employees don't run inspections. Report a hazard with a photo from the Home screen instead."
+    UserRole.SECURITY -> "Security officers inspect fire extinguishers, fire alarms and emergency exits only. " +
+        "${type.label} needs an inspector."
+    else -> "Your account may not inspect ${type.label.lowercase(Locale.ROOT)}."
+}
 
 data class SubmitResult(val createdActions: Int, val alreadySubmitted: Boolean)
 
@@ -283,6 +295,16 @@ class InspectionRepository(
     }
 
     /**
+     * [startOrResumeInspection] for a signed-in person, refused when their role may not inspect this equipment
+     * (garment employees inspect nothing; security officers inspect fire-safety equipment only).
+     */
+    suspend fun startOrResumeInspectionAs(user: UserEntity, checkpointId: Long): Long {
+        val checkpoint = checkpoints.getById(checkpointId) ?: throw IllegalArgumentException("Unknown equipment $checkpointId")
+        if (!user.active || !user.role.canInspect(checkpoint.type)) throw NotAllowedException(inspectRefusal(user.role, checkpoint.type))
+        return startOrResumeInspection(checkpointId, user.displayName, user.id)
+    }
+
+    /**
      * Re-opens the equipment's unfinished inspection, or starts a new one. The new inspection is a snapshot:
      * the current questions, the equipment's code/name/type and its location are copied into it.
      */
@@ -311,7 +333,14 @@ class InspectionRepository(
             )
             inspections.insertItems(
                 template.mapIndexed { index, q ->
-                    ChecklistItemEntity(inspectionId = inspectionId, position = index, section = q.section, question = q.question, critical = q.critical)
+                    ChecklistItemEntity(
+                        inspectionId = inspectionId,
+                        position = index,
+                        section = q.section,
+                        question = q.question,
+                        critical = q.critical,
+                        photoRequired = q.photoRequired,
+                    )
                 },
             )
             inspectionId
@@ -406,13 +435,16 @@ class InspectionRepository(
     suspend fun countActions(): Int = actions.countAll()
     suspend fun countActionsFor(inspectionId: Long): Int = actions.countForInspection(inspectionId)
 
-    /** Open -> In progress. Anyone signed in. */
-    suspend fun startAction(actionId: Long, user: UserEntity): Boolean =
-        transition(actionId, user, ActionStatus.OPEN, ActionStatus.IN_PROGRESS) { at -> actions.start(actionId, user.displayName, at) }
+    /** Open -> In progress. Anyone signed in; a garment employee only on actions assigned to them. */
+    suspend fun startAction(actionId: Long, user: UserEntity): Boolean {
+        requireMayWorkOn(actionId, user)
+        return transition(actionId, user, ActionStatus.OPEN, ActionStatus.IN_PROGRESS) { at -> actions.start(actionId, user.displayName, at) }
+    }
 
-    /** In progress -> Resolved (awaiting verification). Anyone signed in; a note is required. */
+    /** In progress -> Resolved (awaiting verification). As [startAction]; a note is required. */
     suspend fun resolveAction(actionId: Long, note: String, user: UserEntity): Boolean {
         require(note.isNotBlank()) { "Describe what was done to fix the problem." }
+        requireMayWorkOn(actionId, user)
         return transition(actionId, user, ActionStatus.IN_PROGRESS, ActionStatus.RESOLVED, note.trim()) { at ->
             actions.resolve(actionId, note.trim(), user.displayName, at)
         }
@@ -476,6 +508,13 @@ class InspectionRepository(
     }.also { if (it) onSyncableChange() }
 
     private fun requireAdmin(user: UserEntity) = require(user.isAdmin && user.active) { "Only an admin can do this." }
+
+    private suspend fun requireMayWorkOn(actionId: Long, user: UserEntity) {
+        if (!user.active) throw NotAllowedException("This account is deactivated.")
+        if (user.role.seesAllActions) return
+        val action = actions.get(actionId) ?: return
+        if (action.responsibleUserId != user.id) throw NotAllowedException("You can only work on corrective actions assigned to you.")
+    }
 
     // --- sync -------------------------------------------------------------------------------------
 

@@ -6,6 +6,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
@@ -14,6 +15,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  *  - v2: users, factory/building/floor/area, editable questions, finding priority/due date,
  *        corrective actions, sync bookkeeping, and captured camera inspections with status tags.
  *        Existing data is converted by [Migration1To2].
+ *  - v3: the same tables as the final v2. [Migration2To3] repairs phones holding an early v2 layout
+ *        (v2 changed on 9–11 Nov 2026 without a version bump, which made the app close on launch).
+ *  - v4: "photo required" on checklist questions and items (added automatically, default off).
  * Bump [version] and add a migration for every future entity change; schemas are exported to app/schemas.
  */
 @Database(
@@ -23,9 +27,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TemplateQuestionEntity::class, CorrectiveActionEntity::class, ActionEventEntity::class,
         Inspection::class,
     ],
-    version = 2,
+    version = 4,
     exportSchema = true,
-    autoMigrations = [AutoMigration(from = 1, to = 2, spec = Migration1To2::class)],
+    autoMigrations = [
+        AutoMigration(from = 1, to = 2, spec = Migration1To2::class),
+        AutoMigration(from = 3, to = 4),
+    ],
 )
 @TypeConverters(StatusTagConverters::class)
 abstract class SafeStitchDatabase : RoomDatabase() {
@@ -51,8 +58,12 @@ abstract class SafeStitchDatabase : RoomDatabase() {
     companion object {
         const val FILE_NAME = "safestitch.db"
 
+        /** Hand-written migrations (1 -> 2 is automatic). Tests open database files with the same list. */
+        val MIGRATIONS: Array<Migration> = arrayOf(Migration2To3)
+
         fun create(context: Context): SafeStitchDatabase =
             Room.databaseBuilder(context.applicationContext, SafeStitchDatabase::class.java, FILE_NAME)
+                .addMigrations(*MIGRATIONS)
                 .addCallback(SeedOnCreate)
                 .build()
 

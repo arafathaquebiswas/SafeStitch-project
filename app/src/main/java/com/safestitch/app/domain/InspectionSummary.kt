@@ -7,6 +7,9 @@ data class ItemOutcome(
     val note: String,
     val priority: Priority? = null,
     val dueAt: Long? = null,
+    /** The question asks for a photo, and whether one is attached to this item. */
+    val photoRequired: Boolean = false,
+    val hasPhoto: Boolean = true,
 )
 
 enum class Outcome(val label: String) {
@@ -84,6 +87,17 @@ object CompletionRules {
         val failedWithoutSchedule = items.count { it.result == ItemResult.FAIL && (it.priority == null || it.dueAt == null) }
         if (failedWithoutSchedule > 0) {
             add("$failedWithoutSchedule failed item(s) need a priority and a due date.")
+        }
+        // A point marked "N/A" does not need its photo.
+        val missingPhotos = items.count { it.photoRequired && !it.hasPhoto && it.result != ItemResult.NOT_APPLICABLE }
+        if (missingPhotos > 0) {
+            add(
+                if (missingPhotos == 1) {
+                    "1 checklist item needs its required photo. Tap the camera on the item marked \"Photo required\"."
+                } else {
+                    "$missingPhotos checklist items need their required photos. Tap the camera on each item marked \"Photo required\"."
+                },
+            )
         }
     }
 }

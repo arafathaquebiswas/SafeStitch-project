@@ -45,28 +45,45 @@ object QrCodec {
      * Decodes a QR code or 1D/2D barcode from an 8-bit luminance plane such as CameraX's Y plane.
      * [rowStride] may be wider than [width] (camera buffers are often padded).
      */
-    fun decodeLuminance(data: ByteArray, rowStride: Int, width: Int, height: Int): String? {
+    fun decodeLuminance(data: ByteArray, rowStride: Int, width: Int, height: Int): String? =
+        readLuminance(data, rowStride, width, height)?.text
+
+    /** As [decodeLuminance], also saying which kind of code was read. */
+    fun readLuminance(data: ByteArray, rowStride: Int, width: Int, height: Int): Decoded? {
         require(width > 0 && height > 0) { "Empty image" }
         require(rowStride >= width) { "rowStride must be >= width" }
         require(data.size >= rowStride * (height - 1) + width) { "Buffer too small" }
         val source = PlanarYUVLuminanceSource(data, rowStride, height, 0, 0, width, height, false)
-        return decode(source)
+        return read(source)
     }
 
-    fun decode(source: LuminanceSource): String? {
+    fun decode(source: LuminanceSource): String? = read(source)?.text
+
+    fun read(source: LuminanceSource): Decoded? {
         val reader = MultiFormatReader().apply { setHints(decodeHints) }
-        return try {
-            reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
+        val result = try {
+            reader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
         } catch (_: ReaderException) {
             // Also accept light-on-dark labels.
             try {
                 reader.reset()
-                reader.decodeWithState(BinaryBitmap(HybridBinarizer(source.invert()))).text
+                reader.decodeWithState(BinaryBitmap(HybridBinarizer(source.invert())))
             } catch (_: ReaderException) {
                 null
             }
         }
+        return result?.let { Decoded(it.text, it.barcodeFormat) }
     }
+
+    /**
+     * One decoded code. 2D codes (QR, Data Matrix, Aztec, PDF417) carry error correction, so a single read is
+     * trusted; a 1D barcode read from a live camera can be a misread of some other pattern.
+     */
+    data class Decoded(val text: String, val format: BarcodeFormat) {
+        val isTwoDimensional: Boolean get() = format in TWO_D_FORMATS
+    }
+
+    private val TWO_D_FORMATS = setOf(BarcodeFormat.QR_CODE, BarcodeFormat.DATA_MATRIX, BarcodeFormat.AZTEC, BarcodeFormat.PDF_417)
 
     /** Decodes a QR code or barcode from a still image (ARGB pixels), e.g. a photo picked from the gallery. */
     fun decodeArgb(pixels: IntArray, width: Int, height: Int): String? {
