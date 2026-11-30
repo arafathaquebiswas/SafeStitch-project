@@ -12,6 +12,8 @@ enum class CheckpointType(val label: String, val legacy: Boolean = false) {
     FIRE_ALARM("Fire alarm"),
     EMERGENCY_EXIT("Emergency exit"),
     BOILER("Boiler"),
+    EMERGENCY_LIGHT("Emergency light"),
+    FIRE_WATER("Fire water (hydrant / hose reel)"),
     SEWING_LINE("Sewing line", legacy = true),
     FIRE_SAFETY("Fire safety point", legacy = true),
     GENERAL_AREA("General work area", legacy = true),
@@ -33,7 +35,7 @@ enum class UserRole(val label: String, val summary: String) {
     INSPECTOR("Inspector", "Inspects all equipment, records findings, and starts and resolves corrective actions."),
     SECURITY(
         "Security officer",
-        "Patrol: inspects fire extinguishers, fire alarms and emergency exits only, and reports hazards with photos.",
+        "Patrol: inspects fire safety equipment only (extinguishers, alarms, exits, emergency lights, fire water) and reports hazards with photos.",
     ),
     EMPLOYEE("Garment employee", "Reports hazards with a photo and fixes the corrective actions assigned to them."),
     ;
@@ -68,6 +70,8 @@ enum class UserRole(val label: String, val summary: String) {
             CheckpointType.FIRE_EXTINGUISHER,
             CheckpointType.FIRE_ALARM,
             CheckpointType.EMERGENCY_EXIT,
+            CheckpointType.EMERGENCY_LIGHT,
+            CheckpointType.FIRE_WATER,
             CheckpointType.FIRE_SAFETY,
         )
     }

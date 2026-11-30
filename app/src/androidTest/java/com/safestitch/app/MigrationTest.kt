@@ -93,7 +93,7 @@ class MigrationTest {
         assertEquals("Floor 2", db.string("SELECT a.name FROM checkpoints c JOIN areas a ON a.id = c.areaId WHERE c.id = 1"))
         assertEquals("General area", db.string("SELECT a.name FROM checkpoints c JOIN areas a ON a.id = c.areaId WHERE c.id = 2"))
 
-        // Editable questions were seeded for every type (five current + three earlier).
+        // Editable questions were seeded for every type (current + earlier ones).
         val expectedQuestions = CheckpointType.entries.sumOf { ChecklistTemplates.forType(it).size }.toLong()
         assertEquals(expectedQuestions, db.long("SELECT COUNT(*) FROM template_questions"))
 

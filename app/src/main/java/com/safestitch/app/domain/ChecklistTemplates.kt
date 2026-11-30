@@ -17,6 +17,8 @@ object ChecklistTemplates {
     const val ALARM = "Fire alarm"
     const val EXIT = "Emergency exit"
     const val BOILER = "Boiler safety"
+    const val LIGHT = "Emergency lighting"
+    const val WATER = "Fire water supply"
 
     // Legacy sections (equipment created before the five current types)
     const val WORKPLACE = "Workplace safety"
@@ -109,12 +111,37 @@ object ChecklistTemplates {
         ChecklistTemplateItem(HOUSEKEEPING, "Aisles are marked and kept clear"),
     )
 
+    /** Emergency lights and lit exit signs (battery-backed lighting along escape routes). */
+    private val emergencyLight = listOf(
+        ChecklistTemplateItem(LIGHT, "Light switches on by itself when mains power is cut (press the test button)", critical = true),
+        ChecklistTemplateItem(LIGHT, "Stays lit for the full test time (monthly short test, yearly full-duration test recorded)", critical = true),
+        ChecklistTemplateItem(LIGHT, "Exit sign above the door is lit and readable from the escape route", critical = true),
+        ChecklistTemplateItem(LIGHT, "Charging indicator (green light) is on"),
+        ChecklistTemplateItem(LIGHT, "Lens and cover are clean, unbroken and not covered"),
+        ChecklistTemplateItem(LIGHT, "Fitting is firmly mounted and lights the route, stairs and turns"),
+        ChecklistTemplateItem(LIGHT, "Last test date is recorded on the tag or in the log"),
+    )
+
+    /** Fire water: hydrants, hose reels, fire pump and the fire water reserve. */
+    private val fireWater = listOf(
+        ChecklistTemplateItem(WATER, "Hydrant / hose reel cabinet is signed, visible and not blocked", critical = true),
+        ChecklistTemplateItem(WATER, "Hose is fully attached and not cracked, kinked or leaking", critical = true),
+        ChecklistTemplateItem(WATER, "Pressure gauge shows normal system pressure", critical = true),
+        ChecklistTemplateItem(WATER, "Fire water tank / reservoir is full (level indicator checked)", critical = true),
+        ChecklistTemplateItem(WATER, "Fire pump is in automatic mode and its last weekly test run is recorded", critical = true),
+        ChecklistTemplateItem(WATER, "Nozzle is fitted and the valve opens and closes freely without leaking"),
+        ChecklistTemplateItem(WATER, "Hydrant outlet cap and valve wheel are in place and undamaged"),
+        ChecklistTemplateItem(WATER, "Last inspection date on the tag is within the last 3 months"),
+    )
+
     fun forType(type: CheckpointType): List<ChecklistTemplateItem> = when (type) {
         CheckpointType.FIRE_EXTINGUISHER -> fireExtinguisher
         CheckpointType.ELECTRICAL -> electrical
         CheckpointType.FIRE_ALARM -> fireAlarm
         CheckpointType.EMERGENCY_EXIT -> emergencyExit
         CheckpointType.BOILER -> boiler
+        CheckpointType.EMERGENCY_LIGHT -> emergencyLight
+        CheckpointType.FIRE_WATER -> fireWater
         CheckpointType.SEWING_LINE -> sewingLine + workplace
         CheckpointType.FIRE_SAFETY -> fireSafety + workplace
         CheckpointType.GENERAL_AREA -> housekeeping + workplace

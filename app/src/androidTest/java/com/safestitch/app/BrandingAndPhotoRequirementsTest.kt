@@ -15,6 +15,8 @@ import com.safestitch.app.data.InspectionRepository
 import com.safestitch.app.data.PhotoStorage
 import com.safestitch.app.data.ReportBranding
 import com.safestitch.app.data.db.SafeStitchDatabase
+import com.safestitch.app.domain.ChecklistTemplates
+import com.safestitch.app.data.db.DatabaseSeed
 import com.safestitch.app.domain.CheckpointType
 import com.safestitch.app.domain.ChecklistQuestion
 import com.safestitch.app.domain.ItemResult
@@ -89,6 +91,26 @@ class BrandingAndPhotoRequirementsTest {
         val cp = repo.createCheckpoint("FA-9", "Alarm panel 9", "", CheckpointType.FIRE_ALARM)
         val items = repo.getInspection(repo.startOrResumeInspection(cp, "Rina", null))!!.sortedItems
         assertEquals(listOf(true, false), items.map { it.photoRequired })
+    }
+
+    @Test
+    fun newEquipmentTypesGetTheirChecklistOnPhonesThatAlreadyHaveData() = runBlocking {
+        val sql = db.openHelper.writableDatabase
+        // A phone set up before emergency light / fire water existed, where an admin switched off boiler questions.
+        sql.execSQL("DELETE FROM template_questions WHERE type IN ('EMERGENCY_LIGHT', 'FIRE_WATER')")
+        sql.execSQL("UPDATE template_questions SET active = 0 WHERE type = 'BOILER'")
+        DatabaseSeed.seedMissingTypes(sql)
+
+        val all = catalog.exportQuestions()
+        assertEquals(ChecklistTemplates.forType(CheckpointType.EMERGENCY_LIGHT).size, all.count { it.type == "EMERGENCY_LIGHT" })
+        assertEquals(ChecklistTemplates.forType(CheckpointType.FIRE_WATER).size, all.count { it.type == "FIRE_WATER" })
+        assertTrue("the admin's switched-off questions stay off", all.filter { it.type == "BOILER" }.none { it.active })
+        DatabaseSeed.seedMissingTypes(sql)
+        assertEquals("seeding again adds nothing", all.size, catalog.exportQuestions().size)
+
+        val hoseReel = repo.createCheckpoint("FW-1", "Hose reel 1", "Ground floor", CheckpointType.FIRE_WATER)
+        val items = repo.getInspection(repo.startOrResumeInspection(hoseReel, "Kamal", null))!!.sortedItems
+        assertEquals(ChecklistTemplates.forType(CheckpointType.FIRE_WATER).map { it.question }, items.map { it.question })
     }
 
     @Test

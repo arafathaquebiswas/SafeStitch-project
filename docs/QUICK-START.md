@@ -28,7 +28,7 @@ Release builds (signed AAB/APK for Google Play) are described in the main [READM
 |---|---|
 | Admin | Everything: users, locations, equipment, checklists, branding; verifies fixes |
 | Inspector | Inspects all equipment; starts and resolves corrective actions |
-| Security officer | Inspects fire extinguishers, fire alarms and emergency exits only |
+| Security officer | Inspects fire safety equipment only: extinguishers, alarms, exits, emergency lights, fire water |
 | Garment employee | Takes hazard photos; fixes the corrective actions assigned to them |
 
 Everything is stored on the phone, so the app works without a signal.
@@ -72,7 +72,8 @@ checklist (the previous questions are switched off, not deleted). Format:
 }
 ```
 
-`type` is one of `FIRE_EXTINGUISHER`, `ELECTRICAL`, `FIRE_ALARM`, `EMERGENCY_EXIT`, `BOILER` (plus the older
+`type` is one of `FIRE_EXTINGUISHER`, `ELECTRICAL`, `FIRE_ALARM`, `EMERGENCY_EXIT`, `BOILER`, `EMERGENCY_LIGHT`,
+`FIRE_WATER` (plus the older
 `SEWING_LINE`, `FIRE_SAFETY`, `GENERAL_AREA`). Only `type`, `section` and `question` are required;
 `critical` and `photoRequired` default to `false`, `active` to `true`.
 

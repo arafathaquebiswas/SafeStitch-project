@@ -38,7 +38,7 @@ class NotAllowedException(message: String) : Exception(message)
 /** Why [role] may not inspect equipment of [type] (shown to the person who tried). */
 fun inspectRefusal(role: UserRole, type: CheckpointType): String = when (role) {
     UserRole.EMPLOYEE -> "Garment employees don't run inspections. Report a hazard with a photo from the Home screen instead."
-    UserRole.SECURITY -> "Security officers inspect fire extinguishers, fire alarms and emergency exits only. " +
+    UserRole.SECURITY -> "Security officers inspect fire safety equipment only (fire extinguishers, alarms, exits, emergency lights, fire water). " +
         "${type.label} needs an inspector."
     else -> "Your account may not inspect ${type.label.lowercase(Locale.ROOT)}."
 }

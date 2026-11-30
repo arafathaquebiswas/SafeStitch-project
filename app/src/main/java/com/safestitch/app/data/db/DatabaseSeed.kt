@@ -28,8 +28,21 @@ class Migration1To2 : AutoMigrationSpec {
 }
 
 object DatabaseSeed {
-    fun seedQuestions(db: SupportSQLiteDatabase) {
-        CheckpointType.entries.forEach { type ->
+    /**
+     * Gives equipment types added in an app update (e.g. emergency light, fire water) their built-in checklist on
+     * phones that already have data. A type is only seeded while it has no questions at all, so an admin's own
+     * edits (including switched-off questions) are never touched. Runs each time the database opens; cheap.
+     */
+    fun seedMissingTypes(db: SupportSQLiteDatabase) {
+        val present = db.query("SELECT DISTINCT type FROM template_questions").use { cursor ->
+            buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
+        val missing = CheckpointType.entries.filter { it.name !in present }
+        if (missing.isNotEmpty()) seedQuestions(db, missing)
+    }
+
+    fun seedQuestions(db: SupportSQLiteDatabase, types: List<CheckpointType> = CheckpointType.entries) {
+        types.forEach { type ->
             ChecklistTemplates.forType(type).forEachIndexed { index, item ->
                 db.insert(
                     "template_questions",

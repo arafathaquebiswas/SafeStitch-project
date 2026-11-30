@@ -19,7 +19,10 @@ class UserRoleTest {
     fun securityOfficerInspectsFireSafetyEquipmentOnly() {
         val allowed = CheckpointType.entries.filter { UserRole.SECURITY.canInspect(it) }.toSet()
         assertEquals(
-            setOf(CheckpointType.FIRE_EXTINGUISHER, CheckpointType.FIRE_ALARM, CheckpointType.EMERGENCY_EXIT, CheckpointType.FIRE_SAFETY),
+            setOf(
+                CheckpointType.FIRE_EXTINGUISHER, CheckpointType.FIRE_ALARM, CheckpointType.EMERGENCY_EXIT,
+                CheckpointType.EMERGENCY_LIGHT, CheckpointType.FIRE_WATER, CheckpointType.FIRE_SAFETY,
+            ),
             allowed,
         )
         assertFalse(UserRole.SECURITY.canInspect(CheckpointType.BOILER))

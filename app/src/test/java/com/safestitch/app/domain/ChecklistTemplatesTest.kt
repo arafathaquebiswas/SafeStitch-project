@@ -6,9 +6,9 @@ import org.junit.Test
 
 class ChecklistTemplatesTest {
     @Test
-    fun theFiveBriefTypesAreTheCurrentOptions() {
+    fun theCurrentTypesAreTheOptionsForNewEquipment() {
         assertEquals(
-            listOf("Fire extinguisher", "Electrical panel", "Fire alarm", "Emergency exit", "Boiler"),
+            listOf("Fire extinguisher", "Electrical panel", "Fire alarm", "Emergency exit", "Boiler", "Emergency light", "Fire water (hydrant / hose reel)"),
             CheckpointType.current.map { it.label },
         )
         assertEquals(

@@ -49,6 +49,9 @@ abstract class SafeStitchDatabase : RoomDatabase() {
             DatabaseSeed.seedQuestions(db)
             DatabaseSeed.seedSampleCapturedInspections(db)
         }
+
+        /** Equipment types added by an app update get their built-in checklist on existing phones. */
+        override fun onOpen(db: SupportSQLiteDatabase) = DatabaseSeed.seedMissingTypes(db)
     }
 
     private object SeedQuestionsOnly : Callback() {
