@@ -49,6 +49,17 @@ class UserRoleTest {
     }
 
     @Test
+    fun adminsAndInspectorsAssignHazardReportsAndOpenStatusesAreRight() {
+        assertEquals(setOf(UserRole.ADMIN, UserRole.INSPECTOR), UserRole.entries.filter { it.canTriageHazards }.toSet())
+        assertEquals(
+            setOf(HazardStatus.VERIFIED, HazardStatus.DISMISSED),
+            HazardStatus.entries.filterNot { it.isOpen }.toSet(),
+        )
+        assertEquals(Priority.CRITICAL, HazardCategory.EXIT_BLOCKED.urgency)
+        assertEquals(Priority.CRITICAL, HazardCategory.FIRE_OR_SMOKE.urgency)
+    }
+
+    @Test
     fun onlyAdminsAndInspectorsRegisterNewEquipment() {
         assertEquals(setOf(UserRole.ADMIN, UserRole.INSPECTOR), UserRole.entries.filter { it.canRegisterEquipment }.toSet())
     }

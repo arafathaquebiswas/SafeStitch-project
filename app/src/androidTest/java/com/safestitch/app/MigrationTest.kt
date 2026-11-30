@@ -236,6 +236,19 @@ class MigrationTest {
     }
 
     @Test
+    fun version4GetsEmptyHazardReportTablesAndKeepsItsData() {
+        helper.createDatabase(HELPER_DB, 4).apply {
+            execSQL("INSERT INTO checkpoints (id, code, name, area, type, createdAt) VALUES (1, 'EX-3', 'Exit 3', '', 'EMERGENCY_EXIT', 1000)")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate(HELPER_DB, 5, true, *SafeStitchDatabase.MIGRATIONS)
+        assertEquals("Exit 3", db.string("SELECT name FROM checkpoints WHERE id = 1"))
+        assertEquals(0, db.long("SELECT COUNT(*) FROM hazard_reports"))
+        assertEquals(0, db.long("SELECT COUNT(*) FROM hazard_events"))
+        db.close()
+    }
+
+    @Test
     fun repairedPhoneDatabaseOpensThroughTheAppsRoomDatabase() = runBlocking {
         createLegacyVersion2(ROOM_DB, LEGACY_5DE8D7C2)
         helper.closeWhenFinished(Room.databaseBuilder(context, SafeStitchDatabase::class.java, ROOM_DB)

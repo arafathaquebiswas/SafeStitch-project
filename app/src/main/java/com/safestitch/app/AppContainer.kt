@@ -4,6 +4,7 @@ import com.safestitch.app.data.BrandingStore
 import android.content.Context
 import com.safestitch.app.data.AuthRepository
 import com.safestitch.app.data.CatalogRepository
+import com.safestitch.app.data.HazardRepository
 import com.safestitch.app.data.InspectionRepository
 import com.safestitch.app.data.PhotoStorage
 import com.safestitch.app.data.db.SafeStitchDatabase
@@ -27,5 +28,6 @@ class AppContainer(context: Context) {
     }
     val reportService: ReportService by lazy { ReportService(appContext, repository, photoStorage) }
     val branding: BrandingStore by lazy { BrandingStore(appContext) }
+    val hazards: HazardRepository by lazy { HazardRepository(database) }
     val syncManager: SyncManager by lazy { SyncManager(appContext, repository, catalog, photoStorage) }
 }

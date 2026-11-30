@@ -45,6 +45,20 @@ Everything is stored on the phone, so the app works without a signal.
 4. **Submit**: missing answers or photos are listed. The PDF is generated straight away with the answers,
    notes, photo thumbnails, date/time and inspector name, then **Open PDF**, **Share** or **Save a copy…**.
 
+## Hazard reports (anyone, often garment workers)
+
+Home › **Report a hazard**: photo, what is wrong (blocked exit, smoke, sparks, broken fire equipment…), where
+(equipment or floor and area), how urgent. Tick **Report anonymously** to send it without a name. Each report is a
+tracked task, not a chat message:
+
+1. **Reported** – an admin or inspector makes one person responsible, with a priority and due date.
+2. **Being fixed** – that person starts work, then marks it fixed with a note and an after-fix photo.
+3. **Fixed – waiting for check** – an admin verifies it (or sends it back with the reason).
+4. **Verified** – closed. Every step is kept in the report's history (who, what, when).
+
+Home › **Hazard reports** shows *My reports* and *Assigned to me* to everyone; admins and inspectors also see
+*To assign*, *Open*, *Waiting for check* and *Closed*. Overdue reports are marked in red.
+
 ## 4. Change the inspection points (form fields)
 
 **In the app:** Admin › **Checklist questions** › choose the equipment type. Add, edit, reorder or switch

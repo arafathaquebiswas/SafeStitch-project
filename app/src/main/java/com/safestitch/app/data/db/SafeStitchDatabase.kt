@@ -18,6 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  *  - v3: the same tables as the final v2. [Migration2To3] repairs phones holding an early v2 layout
  *        (v2 changed on 9–11 Nov 2026 without a version bump, which made the app close on launch).
  *  - v4: "photo required" on checklist questions and items (added automatically, default off).
+ *  - v5: hazard reports from workers and their history (new tables, added automatically).
  * Bump [version] and add a migration for every future entity change; schemas are exported to app/schemas.
  */
 @Database(
@@ -25,13 +26,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CheckpointEntity::class, InspectionEntity::class, ChecklistItemEntity::class, PhotoEntity::class,
         UserEntity::class, FactoryEntity::class, BuildingEntity::class, FloorEntity::class, AreaEntity::class,
         TemplateQuestionEntity::class, CorrectiveActionEntity::class, ActionEventEntity::class,
-        Inspection::class,
+        Inspection::class, HazardReportEntity::class, HazardEventEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2, spec = Migration1To2::class),
         AutoMigration(from = 3, to = 4),
+        AutoMigration(from = 4, to = 5),
     ],
 )
 @TypeConverters(StatusTagConverters::class)
@@ -42,6 +44,7 @@ abstract class SafeStitchDatabase : RoomDatabase() {
     abstract fun locationDao(): LocationDao
     abstract fun templateQuestionDao(): TemplateQuestionDao
     abstract fun correctiveActionDao(): CorrectiveActionDao
+    abstract fun hazardDao(): HazardDao
 
     /** Fresh installs start with the built-in checklists and sample captured inspection photos. */
     private object SeedOnCreate : Callback() {

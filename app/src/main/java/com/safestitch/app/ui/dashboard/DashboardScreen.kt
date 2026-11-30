@@ -5,6 +5,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.semantics.semantics
@@ -292,6 +293,8 @@ fun DashboardScreen(
     onNavigateToEquipmentHistory: (equipmentCode: String) -> Unit = {},
     onOpenChat: () -> Unit = {},
     onRegisterEquipment: (code: String) -> Unit = {},
+    onReportHazard: (checkpointCode: String) -> Unit = {},
+    onOpenHazards: () -> Unit = {},
 ) {
     val vm = viewModel { DashboardViewModel(container.repository, container.catalog, container.syncManager) }
     val stats by vm.stats.collectAsStateWithLifecycle()
@@ -302,6 +305,7 @@ fun DashboardScreen(
     val syncStatus by vm.syncStatus.collectAsStateWithLifecycle()
     val syncPending by vm.syncPending.collectAsStateWithLifecycle()
     val syncPhase by vm.syncPhase.collectAsStateWithLifecycle()
+    val hazards by remember { container.hazards.observeAll() }.collectAsStateWithLifecycle(emptyList())
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -416,6 +420,10 @@ fun DashboardScreen(
                 vm.clearScanResult()
                 onRegisterEquipment(code)
             },
+            onReportProblem = { code ->
+                vm.clearScanResult()
+                onReportHazard(code)
+            },
         )
     }
 
@@ -483,6 +491,34 @@ fun DashboardScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding() + 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item {
+                // Anyone can report a danger; it becomes a tracked task (see HazardRepository).
+                val openForMe = hazards.count { h ->
+                    h.status.isOpen && (user.role.canTriageHazards || h.reporterUserId == user.id || h.responsibleUserId == user.id)
+                }
+                Card(
+                    modifier = Modifier.fillMaxWidth().testTag("hazard-card"),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("See a danger?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Blocked exit, sparks, smoke, broken fire equipment… Report it with a photo. The safety team must act on it.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onReportHazard("") },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.weight(1f).testTag("dash-report-hazard"),
+                            ) { Text("Report a hazard") }
+                            OutlinedButton(onClick = onOpenHazards, modifier = Modifier.weight(1f).testTag("dash-open-hazards")) {
+                                Text(if (openForMe > 0) "Reports ($openForMe open)" else "Hazard reports")
+                            }
+                        }
+                    }
+                }
+            }
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth().testTag("main-camera-card"),
@@ -1075,6 +1111,7 @@ private fun HomeScanDialog(
     onInspect: (CheckpointEntity) -> Unit,
     onHistory: (String) -> Unit,
     onRegister: (String) -> Unit,
+    onReportProblem: (String) -> Unit,
 ) {
     val dialogModifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("home-scan-dialog")
     when (result) {
@@ -1090,6 +1127,9 @@ private fun HomeScanDialog(
                         Text("${cp.code} · ${cp.type.label}", style = MaterialTheme.typography.bodyMedium)
                         if (cp.area.isNotBlank()) {
                             Text(cp.area, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { onReportProblem(cp.code) }, modifier = Modifier.testTag("home-scan-report")) {
+                            Text("Report a problem with this equipment")
                         }
                         if (!mayInspect) {
                             Text(

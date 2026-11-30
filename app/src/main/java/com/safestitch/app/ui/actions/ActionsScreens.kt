@@ -108,7 +108,7 @@ class ActionsViewModel(repository: InspectionRepository) : ViewModel() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ActionsScreen(container: AppContainer, user: UserEntity, onOpen: (Long) -> Unit) {
+fun ActionsScreen(container: AppContainer, user: UserEntity, onOpen: (Long) -> Unit, onOpenHazards: () -> Unit = {}) {
     val vm = viewModel { ActionsViewModel(container.repository) }
     val rows by vm.rows.collectAsStateWithLifecycle()
     val now = System.currentTimeMillis()
@@ -125,6 +125,11 @@ fun ActionsScreen(container: AppContainer, user: UserEntity, onOpen: (Long) -> U
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding() + 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item {
+                OutlinedButton(onClick = onOpenHazards, modifier = Modifier.fillMaxWidth().testTag("open-hazards")) {
+                    Text("Hazard reports from workers")
+                }
+            }
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(ActionFilter.entries) { f ->

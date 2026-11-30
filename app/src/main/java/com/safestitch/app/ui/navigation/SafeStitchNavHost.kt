@@ -1,6 +1,9 @@
 package com.safestitch.app.ui.navigation
 
 import com.safestitch.app.ui.admin.ReportBrandingScreen
+import com.safestitch.app.ui.hazard.HazardDetailScreen
+import com.safestitch.app.ui.hazard.HazardListScreen
+import com.safestitch.app.ui.hazard.HazardReportScreen
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
@@ -112,6 +115,8 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
                     onNavigateToEquipmentHistory = { code -> switchTab(HistoryRoute(equipmentCode = code), restore = false) },
                     onOpenChat = { nav.navigate(GeminiChatRoute) },
                     onRegisterEquipment = { code -> nav.navigate(CheckpointFormRoute(code = code)) },
+                    onReportHazard = { code -> nav.navigate(HazardReportRoute(checkpointCode = code)) },
+                    onOpenHazards = { nav.navigate(HazardListRoute) },
                     onAdmin = { nav.navigate(AdminRoute) },
                     onSettings = { nav.navigate(SettingsRoute) },
                 )
@@ -127,7 +132,12 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
                 )
             }
             composable<ActionsRoute> {
-                ActionsScreen(container = container, user = user, onOpen = { nav.navigate(ActionDetailRoute(it)) })
+                ActionsScreen(
+                    container = container,
+                    user = user,
+                    onOpen = { nav.navigate(ActionDetailRoute(it)) },
+                    onOpenHazards = { nav.navigate(HazardListRoute) },
+                )
             }
             composable<HistoryRoute> { entry ->
                 val route = entry.toRoute<HistoryRoute>()
@@ -251,6 +261,27 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
             composable<SyncRoute> { SyncScreen(container = container, onBack = { nav.popBackStack() }) }
             composable<SqlDatabaseRoute> { SqlDatabaseScreen(container = container, onBack = { nav.popBackStack() }) }
             composable<ReportBrandingRoute> { ReportBrandingScreen(container = container, onBack = { nav.popBackStack() }) }
+            composable<HazardReportRoute> { entry ->
+                HazardReportScreen(
+                    container = container,
+                    user = user,
+                    checkpointCode = entry.toRoute<HazardReportRoute>().checkpointCode,
+                    onBack = { nav.popBackStack() },
+                    onReported = { id -> nav.navigate(HazardDetailRoute(id)) { popUpTo<HazardReportRoute> { inclusive = true } } },
+                )
+            }
+            composable<HazardListRoute> {
+                HazardListScreen(
+                    container = container,
+                    user = user,
+                    onBack = { nav.popBackStack() },
+                    onOpen = { nav.navigate(HazardDetailRoute(it)) },
+                    onReport = { nav.navigate(HazardReportRoute()) },
+                )
+            }
+            composable<HazardDetailRoute> { entry ->
+                HazardDetailScreen(container = container, user = user, hazardId = entry.toRoute<HazardDetailRoute>().hazardId, onBack = { nav.popBackStack() })
+            }
             composable<GeminiChatRoute> { GeminiChatScreen(container = container, onBack = { nav.popBackStack() }) }
         }
     }

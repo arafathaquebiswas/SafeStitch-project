@@ -64,6 +64,9 @@ enum class UserRole(val label: String, val summary: String) {
     /** Admins, inspectors and security see every corrective action; employees see only those assigned to them. */
     val seesAllActions: Boolean get() = this != EMPLOYEE
 
+    /** Hazard reports: decide who fixes it (priority, due date) or close it as "not a hazard". */
+    val canTriageHazards: Boolean get() = this == ADMIN || this == INSPECTOR
+
     /** Resolved -> Verified, send back, reschedule and reassign. */
     val canVerifyActions: Boolean get() = this == ADMIN
 
