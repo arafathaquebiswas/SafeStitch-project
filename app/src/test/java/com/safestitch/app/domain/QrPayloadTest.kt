@@ -48,6 +48,15 @@ class QrPayloadTest {
     }
 
     @Test
+    fun saysWhatKindOfCodeWasScannedInstead() {
+        assertTrue(QrPayload.notALabelMessage("WIFI:T:WPA;P:secret;S:Factory;H:false;").startsWith("This QR code is a Wi-Fi network login"))
+        assertTrue(QrPayload.notALabelMessage("https://example.com").startsWith("This QR code is a web link"))
+        assertTrue(QrPayload.notALabelMessage("BEGIN:VCARD").startsWith("This QR code is a contact card"))
+        // The message never repeats the code's content (a Wi-Fi code holds the password).
+        assertFalse(QrPayload.notALabelMessage("WIFI:T:WPA;P:secret;S:Factory;H:false;").contains("secret"))
+    }
+
+    @Test
     fun labelPayloadRoundTrips() {
         val code = "SS-FIRE-12"
         assertEquals(code, QrPayload.parseCheckpointCode(QrPayload.forCheckpoint(code)))

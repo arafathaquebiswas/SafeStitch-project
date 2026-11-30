@@ -104,7 +104,7 @@ class ScanViewModel(
         if (busy) return false
         val code = QrPayload.parseCheckpointCode(raw)
         if (code == null) {
-            val why = if (QrPayload.isForeignPayload(raw)) QrPayload.NOT_A_LABEL else "That code is empty or too long to be an equipment code."
+            val why = if (QrPayload.isForeignPayload(raw)) QrPayload.notALabelMessage(raw) else "That code is empty or too long to be an equipment code."
             viewModelScope.launch { channel.send(Event.Invalid(why)) }
             return true
         }
@@ -205,7 +205,7 @@ fun ScanScreen(
                 is ScanViewModel.Event.NewCheckpoint -> onNewCheckpoint(event.code)
                 is ScanViewModel.Event.Invalid -> {
                     scope.launch { snackbar.showSnackbar(event.message) }
-                    delay(2_500)
+                    delay(4_000) // about as long as the message shows, so one unreadable code gives one message
                     analyzer.resume()
                 }
             }

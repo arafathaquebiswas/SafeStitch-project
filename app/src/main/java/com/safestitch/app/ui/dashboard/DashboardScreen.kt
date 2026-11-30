@@ -199,7 +199,7 @@ class DashboardViewModel(
     ) {
         val normalized = QrPayload.parseCheckpointCode(rawCode)
         if (normalized == null) {
-            onInvalid(if (QrPayload.isForeignPayload(rawCode)) QrPayload.NOT_A_LABEL else "Unrecognized QR or barcode payload.")
+            onInvalid(if (QrPayload.isForeignPayload(rawCode)) QrPayload.notALabelMessage(rawCode) else "Unrecognized QR or barcode payload.")
             return
         }
         viewModelScope.launch {
@@ -225,7 +225,7 @@ class DashboardViewModel(
     fun lookUpScannedCode(rawCode: String, onInvalid: (String) -> Unit) {
         val normalized = QrPayload.parseCheckpointCode(rawCode)
         if (normalized == null) {
-            onInvalid(if (QrPayload.isForeignPayload(rawCode)) QrPayload.NOT_A_LABEL else "Unrecognized QR or barcode payload.")
+            onInvalid(if (QrPayload.isForeignPayload(rawCode)) QrPayload.notALabelMessage(rawCode) else "Unrecognized QR or barcode payload.")
             return
         }
         viewModelScope.launch {

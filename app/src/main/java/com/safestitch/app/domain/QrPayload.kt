@@ -18,6 +18,22 @@ object QrPayload {
 
     fun forCheckpoint(code: String): String = PREFIX + code
 
+    /** The message shown for a scanned code that is not an equipment label, saying what it is instead. */
+    fun notALabelMessage(raw: String): String {
+        val t = raw.trim().uppercase(Locale.ROOT)
+        val kind = when {
+            t.startsWith("WIFI:") -> "a Wi-Fi network login"
+            "://" in t -> "a web link"
+            t.startsWith("MAILTO:") || t.startsWith("MATMSG:") -> "an email address"
+            t.startsWith("TEL:") -> "a phone number"
+            t.startsWith("SMS:") || t.startsWith("SMSTO:") -> "a text message"
+            t.startsWith("GEO:") -> "a map location"
+            t.startsWith("BEGIN:") || t.startsWith("MECARD:") || t.startsWith("BIZCARD:") -> "a contact card"
+            else -> return NOT_A_LABEL
+        }
+        return "This QR code is $kind, not a SafeStitch equipment label. Scan the QR sticker on the equipment, or type its code."
+    }
+
     /** True for links and other QR data formats that cannot be an equipment code. */
     fun isForeignPayload(raw: String): Boolean {
         val trimmed = raw.trim()
