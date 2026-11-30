@@ -72,8 +72,8 @@ checklist (the previous questions are switched off, not deleted). Format:
 }
 ```
 
-`type` is one of `FIRE_EXTINGUISHER`, `ELECTRICAL`, `FIRE_ALARM`, `EMERGENCY_EXIT`, `BOILER`, `EMERGENCY_LIGHT`,
-`FIRE_WATER` (plus the older
+`type` is one of `FIRE_EXTINGUISHER`, `ELECTRICAL`, `FIRE_ALARM` (alarm panel), `SMOKE_DETECTOR`, `CALL_POINT`,
+`ALARM_SOUNDER`, `EMERGENCY_EXIT`, `BOILER`, `EMERGENCY_LIGHT`, `FIRE_WATER` (plus the older
 `SEWING_LINE`, `FIRE_SAFETY`, `GENERAL_AREA`). Only `type`, `section` and `question` are required;
 `critical` and `photoRequired` default to `false`, `active` to `true`.
 

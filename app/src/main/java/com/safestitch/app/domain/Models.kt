@@ -9,7 +9,10 @@ package com.safestitch.app.domain
 enum class CheckpointType(val label: String, val legacy: Boolean = false) {
     FIRE_EXTINGUISHER("Fire extinguisher"),
     ELECTRICAL("Electrical panel"),
-    FIRE_ALARM("Fire alarm"),
+    FIRE_ALARM("Fire alarm panel"),
+    SMOKE_DETECTOR("Smoke / heat detector"),
+    CALL_POINT("Manual call point"),
+    ALARM_SOUNDER("Alarm sounder / strobe / bell"),
     EMERGENCY_EXIT("Emergency exit"),
     BOILER("Boiler"),
     EMERGENCY_LIGHT("Emergency light"),
@@ -69,6 +72,9 @@ enum class UserRole(val label: String, val summary: String) {
         val FIRE_SAFETY_TYPES: Set<CheckpointType> = setOf(
             CheckpointType.FIRE_EXTINGUISHER,
             CheckpointType.FIRE_ALARM,
+            CheckpointType.SMOKE_DETECTOR,
+            CheckpointType.CALL_POINT,
+            CheckpointType.ALARM_SOUNDER,
             CheckpointType.EMERGENCY_EXIT,
             CheckpointType.EMERGENCY_LIGHT,
             CheckpointType.FIRE_WATER,

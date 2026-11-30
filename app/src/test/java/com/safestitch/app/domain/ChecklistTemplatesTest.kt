@@ -8,7 +8,10 @@ class ChecklistTemplatesTest {
     @Test
     fun theCurrentTypesAreTheOptionsForNewEquipment() {
         assertEquals(
-            listOf("Fire extinguisher", "Electrical panel", "Fire alarm", "Emergency exit", "Boiler", "Emergency light", "Fire water (hydrant / hose reel)"),
+            listOf(
+                "Fire extinguisher", "Electrical panel", "Fire alarm panel", "Smoke / heat detector", "Manual call point",
+                "Alarm sounder / strobe / bell", "Emergency exit", "Boiler", "Emergency light", "Fire water (hydrant / hose reel)",
+            ),
             CheckpointType.current.map { it.label },
         )
         assertEquals(

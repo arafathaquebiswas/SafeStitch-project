@@ -21,6 +21,7 @@ class UserRoleTest {
         assertEquals(
             setOf(
                 CheckpointType.FIRE_EXTINGUISHER, CheckpointType.FIRE_ALARM, CheckpointType.EMERGENCY_EXIT,
+                CheckpointType.SMOKE_DETECTOR, CheckpointType.CALL_POINT, CheckpointType.ALARM_SOUNDER,
                 CheckpointType.EMERGENCY_LIGHT, CheckpointType.FIRE_WATER, CheckpointType.FIRE_SAFETY,
             ),
             allowed,

@@ -19,6 +19,9 @@ object ChecklistTemplates {
     const val BOILER = "Boiler safety"
     const val LIGHT = "Emergency lighting"
     const val WATER = "Fire water supply"
+    const val DETECTOR = "Fire detection"
+    const val CALL_POINT = "Manual call point"
+    const val SOUNDER = "Alarm warning devices"
 
     // Legacy sections (equipment created before the five current types)
     const val WORKPLACE = "Workplace safety"
@@ -58,6 +61,8 @@ object ChecklistTemplates {
     private val emergencyExit = listOf(
         ChecklistTemplateItem(EXIT, "Exit door opens outward easily and is not locked during working hours", critical = true),
         ChecklistTemplateItem(EXIT, "Exit route is clear of materials and obstructions", critical = true),
+        ChecklistTemplateItem(EXIT, "Panic bar (push bar) opens the door with a single push", critical = true),
+        ChecklistTemplateItem(EXIT, "Door closes and latches by itself after opening (door closer works)"),
         ChecklistTemplateItem(EXIT, "Exit sign is lit and visible", critical = true),
         ChecklistTemplateItem(EXIT, "Emergency lighting works along the route"),
         ChecklistTemplateItem(EXIT, "Stairs and handrails are in good condition"),
@@ -134,10 +139,44 @@ object ChecklistTemplates {
         ChecklistTemplateItem(WATER, "Last inspection date on the tag is within the last 3 months"),
     )
 
+    /** Smoke and heat detectors on the ceiling (one QR label per detector). */
+    private val smokeDetector = listOf(
+        ChecklistTemplateItem(DETECTOR, "Detector head is on its base, undamaged, and not painted over or covered", critical = true),
+        ChecklistTemplateItem(DETECTOR, "Test with smoke/heat tester makes the panel show this detector's zone (test recorded)", critical = true),
+        ChecklistTemplateItem(DETECTOR, "Indicator light blinks normally (no fault or steady light)", critical = true),
+        ChecklistTemplateItem(DETECTOR, "Nothing within 50 cm blocks it (racks, fabric stacks, hanging items)"),
+        ChecklistTemplateItem(DETECTOR, "Detector is clean (no dust or fabric lint build-up)"),
+        ChecklistTemplateItem(DETECTOR, "Right type for the area (heat detector in kitchen or boiler room, smoke elsewhere)"),
+        ChecklistTemplateItem(DETECTOR, "Address/zone label matches the fire alarm panel zone chart"),
+    )
+
+    /** Manual call points ("PRESS HERE" / break-glass) beside exits and stairs. */
+    private val callPoint = listOf(
+        ChecklistTemplateItem(CALL_POINT, "Call point is visible, signed and not blocked", critical = true),
+        ChecklistTemplateItem(CALL_POINT, "Test key activates the alarm and the panel shows the right zone (test recorded)", critical = true),
+        ChecklistTemplateItem(CALL_POINT, "Front element (glass or resettable plastic) and housing are intact", critical = true),
+        ChecklistTemplateItem(CALL_POINT, "Mounted at about 1.4 m height beside an exit route or staircase"),
+        ChecklistTemplateItem(CALL_POINT, "Protective cover, if fitted, lifts easily"),
+        ChecklistTemplateItem(CALL_POINT, "Zone/address label is present and readable"),
+    )
+
+    /** Sounders, strobes (flashing lights) and alarm bells. */
+    private val alarmSounder = listOf(
+        ChecklistTemplateItem(SOUNDER, "Sounds during the weekly test and is heard over running machines in the whole area", critical = true),
+        ChecklistTemplateItem(SOUNDER, "Strobe light flashes during the test (seen in noisy areas)", critical = true),
+        ChecklistTemplateItem(SOUNDER, "Device is firmly fixed and undamaged", critical = true),
+        ChecklistTemplateItem(SOUNDER, "Not covered, painted over or blocked by stacked goods"),
+        ChecklistTemplateItem(SOUNDER, "Zone/address label is present"),
+        ChecklistTemplateItem(SOUNDER, "Last test date is recorded in the weekly alarm log"),
+    )
+
     fun forType(type: CheckpointType): List<ChecklistTemplateItem> = when (type) {
         CheckpointType.FIRE_EXTINGUISHER -> fireExtinguisher
         CheckpointType.ELECTRICAL -> electrical
         CheckpointType.FIRE_ALARM -> fireAlarm
+        CheckpointType.SMOKE_DETECTOR -> smokeDetector
+        CheckpointType.CALL_POINT -> callPoint
+        CheckpointType.ALARM_SOUNDER -> alarmSounder
         CheckpointType.EMERGENCY_EXIT -> emergencyExit
         CheckpointType.BOILER -> boiler
         CheckpointType.EMERGENCY_LIGHT -> emergencyLight
