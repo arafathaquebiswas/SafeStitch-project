@@ -95,7 +95,7 @@ class CampusDeskActivity : ComponentActivity() {
                 if (revision!=null) {
                     setResult(Activity.RESULT_OK, Intent().putExtra("revision",revision).putExtra("origin",service));finish();return true
                 }
-                if (Regex("/(plans/[a-f0-9]{32}/blueprint|equipment/[a-f0-9]{32}/(manual|label)|inspections/[a-f0-9]{32}/report)\\.pdf").matches(path)) {
+                if (Regex("/(plans/[a-f0-9]{32}/blueprint|equipment/[a-f0-9]{32}/(manual|label)|inspections/[a-f0-9]{32}/report|incidents/[a-f0-9]{32}/report-reference)\\.pdf").matches(path)) {
                     openPdf(path);return true
                 }
                 return false

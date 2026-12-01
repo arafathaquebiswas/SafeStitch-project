@@ -14,8 +14,8 @@ boiler…), answer its checklist, take photos, and get a branded A4 PDF report. 
 tracked corrective actions, and any worker can report a hazard with a photo.
 
 The app is **offline-first**: everything is stored on the phone and works in airplane mode. The
-internet is only used by an optional server sync (off by default) and by the development-only
-Gemini chat (see [section 8](#8-network-and-offline-behaviour)).
+internet is only used by an optional server sync (off by default; see
+[section 8](#8-network-and-offline-behaviour)). The app has no AI features and needs no API key.
 
 | | |
 |---|---|
@@ -28,9 +28,9 @@ Gemini chat (see [section 8](#8-network-and-offline-behaviour)).
 The repository also holds **Campus Navigator** ([section 13](#13-campus-navigator-and-the-campus-safety-service)),
 a separate app for campus floor maps and campus safety, with its own web service.
 
-**Origin.** The project began as a Google AI Studio app ([metadata.json](metadata.json),
-[scripts/preview-server.mjs](scripts/preview-server.mjs)) and was rebuilt as a native Kotlin app
-from 9 November 2026. The client's original brief was never available; the feature set was inferred,
+**Origin.** The project began as a Google AI Studio app and was rebuilt as a native Kotlin app
+from 9 November 2026. The Gemini chat and voice transcription from that version, and the Node
+server they needed, were removed on 1 December 2026. The client's original brief was never available; the feature set was inferred,
 then extended on 30 November 2026 from a client brief for a field inspection app.
 
 ## 2. Who uses it
@@ -90,10 +90,9 @@ after-fix photo; an admin verifies.
   exported as their own PDF. A fresh install includes sample records.
 - **SQL inspector (admin):** table statistics and read-only queries on the on-device database.
 - **Optional sync** to the client's own server (section 8).
-- **Gemini safety chat and voice transcription** (development only, section 8).
 
 Bottom navigation has four tabs: **Home, Inspect, Actions, History**. Admin tools, Settings,
-Hazard reports, Sync, SQL inspector and the chat open from there.
+Hazard reports, Sync and the SQL inspector open from there.
 
 ## 5. Technology
 
@@ -120,17 +119,16 @@ app/src/main/java/com/safestitch/app/
   pdf/              inspection report, captured-inspection export, QR label sheet, image compression
   qr/               QR encode/decode and the CameraX analyser
   sync/             optional upload queue, payload format, WorkManager worker
-  chat/, audio/     Gemini chat and transcription clients (development only)
   ui/               Compose screens by feature (dashboard, inspect, inspection, scan, camera,
-                    checkpoint, actions, hazard, history, report, admin, auth, settings, chat)
+                    checkpoint, actions, hazard, history, report, admin, auth, settings)
   util/             file sharing, image helpers
-app/src/test/         JVM unit tests (19 files)
+app/src/test/         JVM unit tests (17 files)
 app/src/androidTest/  device/emulator tests: repository, migrations, roles, PDF, hazards (7 files)
-scripts/              build, signing, version, device test, sync test server, preview server
+scripts/              build, signing, version, device test, sync test server
 docs/                 quick start, ER diagrams, wireflow diagrams, project summary PDF
 ```
 
-Size: about 16,400 lines of app code and 3,100 lines of tests.
+Size: about 15,300 lines of app code and 2,900 lines of tests.
 
 ## 7. Database
 
@@ -157,14 +155,9 @@ update introduced.
   A reference server for local testing is [scripts/sync-test-server.py](scripts/sync-test-server.py).
 - **https only in release builds.** Debug builds also allow plain http to `10.0.2.2` and `localhost`
   ([debug network config](app/src/debug/res/xml/network_security_config.xml)).
-- **Gemini chat and transcription are development-only.** They call
-  `http://10.0.2.2:3000/api/gemini/...`, which is the Mac as seen from the Android emulator.
-  They do not work on a real phone or in a release build.
-- **Preview server.** [scripts/preview-server.mjs](scripts/preview-server.mjs) is a Node server left
-  from the AI Studio version. It serves a web preview, a SQL query endpoint on
-  `data/safestitch.sqlite`, and a Gemini proxy that uses the `GEMINI_API_KEY` environment variable.
-  [settings.gradle.kts](settings.gradle.kts) starts it automatically on every Gradle sync when Node
-  is at `/usr/local/bin/node`.
+- **No AI service.** The Gemini chat, voice transcription and the Node server they used were removed
+  on 1 December 2026. The app needs no `GEMINI_API_KEY`, no Node.js and no AI server, and Gradle no
+  longer starts any background server.
 
 ## 9. Build, test and release
 
@@ -219,14 +212,12 @@ Diagrams are regenerated, not hand-edited, from `docs/project-diagrams-backup/ge
 | # | Issue | Where |
 |---|---|---|
 | 1 | **Hardcoded signing password.** When no upload key exists, the build creates one using a fallback password written in the build script, and saves that password in plain text in `signing.properties`. The current upload key (15 Nov 2026) was made this way. Decide whether to regenerate the key and remove this block before the first Play upload. | [app/build.gradle.kts](app/build.gradle.kts), `uploadKey` block |
-| 2 | **Preview server starts on every Gradle sync** and listens on all network interfaces (`0.0.0.0:3000`), so other devices on the same network can reach its SQL endpoint and Gemini proxy. Its read-only SQL check is a keyword list. Not mentioned in the README. | [settings.gradle.kts](settings.gradle.kts), [scripts/preview-server.mjs](scripts/preview-server.mjs) |
-| 3 | **Gemini chat and transcription only work in the emulator** (hardwired `10.0.2.2` over http). The model names they use (`gemini-4-hydrogen`, `gemini-3.5-transcribe`) are unverified. | `chat/SafetyChatService.kt`, `audio/AudioTranscriptionService.kt` |
-| 4 | **Application ID not confirmed** (`com.safestitch.inspection`). | `app/build.gradle.kts`, `safeStitchApplicationId` |
-| 5 | **README out of date:** lists 5 equipment types and 2 roles (code has 10 and 4); its library versions do not match `libs.versions.toml`; its `cd` path says "SafeStitch project" instead of "SafeStitch-project". | [README.md](README.md) |
-| 6 | **Diagrams out of date:** the wireflow and ER diagrams show only Admin and Inspector, and the ER diagram has 13 tables while the database now has 15 (hazard reports added in v5). | `docs/` |
-| 7 | **Needs the client:** the PDF cannot match the client's mock-up until the mock-up and logo are supplied, and sync needs the client's server address. | — |
-| 8 | **Feature scope is inferred.** The original brief was never seen; check the features against it when it is available. | — |
-| 9 | `data/safestitch.sqlite` (the preview server's database) is committed to git. | `data/` |
+| 2 | **Application ID not confirmed** (`com.safestitch.inspection`). | `app/build.gradle.kts`, `safeStitchApplicationId` |
+| 3 | **README out of date:** lists 5 equipment types and 2 roles (code has 10 and 4); its library versions do not match `libs.versions.toml`; its `cd` path says "SafeStitch project" instead of "SafeStitch-project". | [README.md](README.md) |
+| 4 | **Diagrams out of date:** the wireflow and ER diagrams show only Admin and Inspector, and the generated module and role diagrams in `docs/project-diagrams-backup/` still show the removed AI chat and voice note, and the ER diagram has 13 tables while the database now has 15 (hazard reports added in v5). | `docs/` |
+| 5 | **Needs the client:** the PDF cannot match the client's mock-up until the mock-up and logo are supplied, and sync needs the client's server address. | — |
+| 6 | **Feature scope is inferred.** The original brief was never seen; check the features against it when it is available. | — |
+| 7 | `data/safestitch.sqlite` was the old preview server's database. No code uses it since that server was removed; it is kept so its records are not lost. Delete it once they are no longer needed. | `data/` |
 
 ## 13. Campus Navigator and the campus safety service
 

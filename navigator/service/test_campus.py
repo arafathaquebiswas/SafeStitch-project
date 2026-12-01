@@ -152,7 +152,7 @@ class CampusWorkflows(unittest.TestCase):
         def pdf_text(content):
             with pymupdf.open(stream=content,filetype="pdf") as d:
                 return " ".join(p.get_text() for p in d)
-        for expected in ("2025-01-12","2028-02-15","Second authored line"):
+        for expected in ("12 Jan 2025","15 Feb 2028","Second authored line"):
             self.assertIn(expected,pdf_text(self.student.get(manual).data))
         label=self.student.get(asset+"/label.pdf").data
         self.assertIn("LT-1",pdf_text(label))
@@ -223,9 +223,56 @@ class CampusWorkflows(unittest.TestCase):
         def overdue():
             return self.facilities.get("/dashboard").data.decode().split("<h2>Overdue repairs</h2>")[1].split("<h2>")[0]
         self.assertIn("Stair B",overdue())
-        self.assertIn("Due 2026-01-01 · Estates",overdue())
+        self.assertIn("Due 1 Jan 2026 · Estates",overdue())
         self.assertEqual(self.post(self.facilities,path+"/update",**dict(update,version="2",status="Resolved",note="Fixed")).status_code,303)
         self.assertIn("No repairs are past their deadline.",overdue())
+
+    def test_times_display_in_bangladesh_time(self):
+        from common import show_date, show_time
+        # 18:30 UTC is 00:30 the next day in Dhaka (UTC+6).
+        self.assertEqual(show_time("2026-12-01T18:30:00+00:00"),"2 Dec 2026, 12:30 AM")
+        self.assertEqual(show_time("2026-12-01T06:05:00+00:00"),"1 Dec 2026, 12:05 PM")
+        self.assertEqual(show_date("2027-01-15"),"15 Jan 2027")
+        self.assertEqual(show_date(""),"")
+        path=self.post(self.student,"/report",campus=1,location="Gate",description="Light out",urgency="Routine").location
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.execute("UPDATE events SET created='2026-12-01T18:30:00+00:00'")
+        page=self.student.get(path).data.decode()
+        self.assertIn('<time datetime="2026-12-01T18:30:00+00:00">2 Dec 2026, 12:30 AM</time>',page)
+        self.assertIn("Bangladesh time",page)
+
+    def test_overdue_uses_the_bangladesh_date(self):
+        import common, safety
+        from datetime import date
+        path=self.post(self.student,"/report",campus=1,location="Lab",description="Leak",urgency="Urgent").location
+        update=dict(version="1",status="Repair in progress",note="Plumber booked",urgency="Urgent",assignee="Estates",due="2026-12-01")
+        self.assertEqual(self.post(self.facilities,path+"/update",**update).status_code,303)
+        original=safety.local_today
+        try:
+            safety.local_today=lambda: date(2026,12,1)   # still the due date in Dhaka
+            self.assertNotIn("Lab · Repair in progress",self.facilities.get("/dashboard").data.decode().split("<h2>Overdue repairs</h2>")[1].split("<h2>")[0])
+            safety.local_today=lambda: date(2026,12,2)   # past midnight in Dhaka
+            self.assertIn("Lab · Repair in progress",self.facilities.get("/dashboard").data.decode().split("<h2>Overdue repairs</h2>")[1].split("<h2>")[0])
+        finally:
+            safety.local_today=original
+
+    def test_reference_can_be_copied_and_saved_privately(self):
+        path=self.post(self.student,"/report",campus=1,location="Stair C",description="Exit sign dark",urgency="Priority").location
+        page=self.student.get(path).data.decode()
+        receipt=re.search(r"<code data-reference>([^<]+)",page)[1]
+        self.assertIn("data-copy-reference",page)
+        self.assertIn(path+"/report-reference.pdf",page)
+        pdf=self.student.get(path+"/report-reference.pdf")
+        self.assertEqual(pdf.mimetype,"application/pdf")
+        self.assertIn("attachment",pdf.headers["Content-Disposition"])
+        with pymupdf.open(stream=pdf.data,filetype="pdf") as d:
+            text=" ".join(p.get_text() for p in d)
+        for expected in (receipt,"Stair C","Track a request","Bangladesh time"):
+            self.assertIn(expected,text)
+        self.assertNotIn("Exit sign dark",text)   # the receipt leaves out the report details
+        self.assertEqual(self.app.test_client().get(path+"/report-reference.pdf").status_code,404)
+        self.assertEqual(self.other.get(path+"/report-reference.pdf").status_code,404)
+        self.assertEqual(self.facilities.get(path+"/report-reference.pdf").status_code,200)
 
     def test_racing_head_initialization(self):
         path=str(Path(self.tmp.name)/"race.sqlite")

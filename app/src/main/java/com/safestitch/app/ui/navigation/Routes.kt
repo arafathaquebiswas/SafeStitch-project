@@ -39,4 +39,3 @@ import kotlinx.serialization.Serializable
 @Serializable data class HazardReportRoute(val checkpointCode: String = "")
 @Serializable data object HazardListRoute
 @Serializable data class HazardDetailRoute(val hazardId: Long)
-@Serializable data object GeminiChatRoute

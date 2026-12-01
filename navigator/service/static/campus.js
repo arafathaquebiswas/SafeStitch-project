@@ -182,3 +182,28 @@ function floorEditor(editor) {
   });
 }
 if (document.getElementById("editor")) floorEditor(document.getElementById("editor"));
+
+// Copy a private reference. navigator.clipboard needs a secure (https) page, so fall back to a
+// selected text area, and if copying is blocked, select the code so the person can copy it by hand.
+for (const button of document.querySelectorAll("[data-copy-reference]")) {
+  const box = button.closest(".reference"), code = box.querySelector("[data-reference]"), status = box.querySelector(".copy-status");
+  const tell = text => { status.textContent = text; status.hidden = false; };
+  function legacyCopy(text) {
+    const area = document.createElement("textarea");
+    area.value = text; area.readOnly = true; area.className = "offscreen";
+    document.body.append(area); area.select();
+    try { return document.execCommand("copy"); } finally { area.remove(); }
+  }
+  button.addEventListener("click", async () => {
+    const text = code.textContent.trim();
+    let copied = false;
+    if (navigator.clipboard && window.isSecureContext) {
+      try { await navigator.clipboard.writeText(text); copied = true; } catch { copied = false; }
+    }
+    if (!copied) { try { copied = legacyCopy(text); } catch { copied = false; } }
+    if (copied) return tell("Reference copied. Paste it somewhere safe, such as your notes.");
+    const range = document.createRange(); range.selectNodeContents(code);
+    const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    tell("Copying is blocked here. The reference is selected so you can copy it yourself.");
+  });
+}

@@ -9,6 +9,8 @@ import pymupdf
 import segno
 from PIL import Image, ImageOps
 
+from common import show_date
+
 
 pdf_lock = threading.Lock()
 
@@ -86,8 +88,8 @@ def pdf_text(title, fields, body, image=None):
 def manual_pdf(asset, campus):
     return pdf_text(asset["name"], [
         ("Institution", campus), ("Equipment ID", asset["code"]), ("Location", asset["location"]),
-        ("Purchase date", asset["purchased"]), ("Expiry date", asset["expiry"] or "Not specified"),
-        ("Next inspection", asset["service"] or "Not specified"),
+        ("Purchase date", show_date(asset["purchased"])), ("Expiry date", show_date(asset["expiry"]) or "Not specified"),
+        ("Next inspection", show_date(asset["service"]) or "Not specified"),
     ], "<h2>Operating instructions</h2>" + paragraphs(asset["manual"]))
 
 

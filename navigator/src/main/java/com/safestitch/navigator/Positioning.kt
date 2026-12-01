@@ -88,6 +88,37 @@ fun DeviceLocation(active: Boolean, onFix: (PhoneFix?) -> Unit, onStatus: (Strin
     }
 }
 
+/**
+ * Counts steps from the accelerometer on phones that have no hardware step sensor (common on low-cost
+ * phones). A step is a rise of the smoothed acceleration above [rise] m/s² that falls back below [fall],
+ * at most one every [minIntervalNanos]. Needs no permission.
+ */
+class AccelerometerStepDetector(
+    private val rise: Double = 10.8,
+    private val fall: Double = 9.6,
+    private val minIntervalNanos: Long = 280_000_000L,
+) {
+    private var smoothed = 9.81
+    private var above = false
+    private var lastStep: Long? = null
+
+    fun onSample(timestampNanos: Long, x: Float, y: Float, z: Float): Boolean {
+        val magnitude = kotlin.math.sqrt((x * x + y * y + z * z).toDouble())
+        smoothed = 0.6 * smoothed + 0.4 * magnitude
+        if (above) {
+            if (smoothed < fall) above = false
+            return false
+        }
+        val previous = lastStep
+        if (smoothed > rise && (previous == null || timestampNanos - previous >= minIntervalNanos)) {
+            above = true
+            lastStep = timestampNanos
+            return true
+        }
+        return false
+    }
+}
+
 @Composable
 fun WalkingSensors(
     active: Boolean,
@@ -100,10 +131,16 @@ fun WalkingSensors(
     val stop = rememberUpdatedState(onStop)
     LifecycleResumeEffect(active, alignment) {
         val manager = context.getSystemService(SensorManager::class.java)
+        // Phones without a gyroscope often lack the rotation vector but still have the geomagnetic one.
         val rotation = manager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        val detector = manager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
-        val counter = if (detector == null) manager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) else null
-        val stepSensor = detector ?: counter
+            ?: manager.getDefaultSensor(Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR)
+        // Hardware step sensors need the physical activity permission; without one (or without the
+        // permission) steps are counted from the accelerometer instead.
+        val hardwareSteps = if (context.canCountSteps()) {
+            manager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR) ?: manager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+        } else null
+        val stepSensor = hardwareSteps ?: manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val accelerometerSteps = AccelerometerStepDetector()
         val magneticCorrection = alignment?.gpsOrigin?.let {
             GeomagneticField(it.latitude.toFloat(), it.longitude.toFloat(), 0f, System.currentTimeMillis()).declination
         } ?: 0f
@@ -116,25 +153,30 @@ fun WalkingSensors(
         val listener = object : SensorEventListener {
             @Suppress("DEPRECATION")
             override fun onSensorChanged(event: SensorEvent) {
-                if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
-                    SensorManager.getRotationMatrixFromVector(matrix, event.values)
-                    val axes = when (context.getSystemService(WindowManager::class.java).defaultDisplay.rotation) {
-                        Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
-                        Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
-                        Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
-                        else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
+                val count = when (event.sensor.type) {
+                    Sensor.TYPE_ROTATION_VECTOR, Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR -> {
+                        SensorManager.getRotationMatrixFromVector(matrix, event.values)
+                        val axes = when (context.getSystemService(WindowManager::class.java).defaultDisplay.rotation) {
+                            Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
+                            Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
+                            Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
+                            else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
+                        }
+                        SensorManager.remapCoordinateSystem(matrix, axes.first, axes.second, rotated)
+                        SensorManager.getOrientation(rotated, angles)
+                        bearing = Math.toDegrees(angles[0].toDouble()) + magneticCorrection
+                        lastHeading = event.timestamp
+                        return
                     }
-                    SensorManager.remapCoordinateSystem(matrix, axes.first, axes.second, rotated)
-                    SensorManager.getOrientation(rotated, angles)
-                    bearing = Math.toDegrees(angles[0].toDouble()) + magneticCorrection
-                    lastHeading = event.timestamp
-                    return
+                    Sensor.TYPE_ACCELEROMETER ->
+                        if (accelerometerSteps.onSample(event.timestamp, event.values[0], event.values[1], event.values[2])) 1 else 0
+                    Sensor.TYPE_STEP_COUNTER -> {
+                        val previous = lastCount
+                        lastCount = event.values[0]
+                        if (previous == null) 0 else (event.values[0] - previous).toInt().coerceAtLeast(0)
+                    }
+                    else -> 1
                 }
-                val count = if (event.sensor.type == Sensor.TYPE_STEP_COUNTER) {
-                    val previous = lastCount
-                    lastCount = event.values[0]
-                    if (previous == null) 0 else (event.values[0] - previous).toInt().coerceAtLeast(0)
-                } else 1
                 if (count == 0) return
                 if (lastHeading == 0L || kotlin.math.abs(event.timestamp - lastHeading) > 3000000000L || count > 4) {
                     stop.value("Heading unavailable for those steps. Confirm a landmark to resume.")
@@ -147,13 +189,12 @@ fun WalkingSensors(
         var registered = false
         if (active && alignment != null) {
             if (rotation == null || stepSensor == null) {
-                stop.value("This device lacks a step or heading sensor. You can still confirm a landmark on the map.")
-            } else if (!context.canCountSteps()) {
-                stop.value("Allow physical activity to estimate walking position.")
+                stop.value("This device lacks a compass or motion sensor. You can still confirm a landmark on the map.")
             } else {
                 try {
                     registered = manager.registerListener(listener, rotation, SensorManager.SENSOR_DELAY_GAME) &&
-                        manager.registerListener(listener, stepSensor, SensorManager.SENSOR_DELAY_NORMAL)
+                        manager.registerListener(listener, stepSensor,
+                            if (stepSensor.type == Sensor.TYPE_ACCELEROMETER) SensorManager.SENSOR_DELAY_GAME else SensorManager.SENSOR_DELAY_NORMAL)
                 } catch (_: SecurityException) { /* Registration can race with permission revocation. */ }
                 if (!registered) {
                     manager.unregisterListener(listener)

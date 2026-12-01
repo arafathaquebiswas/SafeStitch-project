@@ -10,7 +10,8 @@ from urllib.parse import urlsplit
 from flask import Flask, abort, flash, g, make_response, redirect, render_template, request, session, url_for
 from werkzeug.exceptions import HTTPException
 
-from common import campus_id, db, digest, field, institutions, one, operation, require, rows, staff_role, token
+from common import (campus_id, db, digest, field, institutions, one, operation, require, rows, show_date, show_time,
+                    staff_role, token)
 from maps import maps
 from safety import safety
 
@@ -63,6 +64,8 @@ def app_for(path, public_url):
                       MAX_CONTENT_LENGTH=16 * 1024 * 1024)
     app.register_blueprint(maps)
     app.register_blueprint(safety)
+    app.add_template_filter(show_time, "local_time")
+    app.add_template_filter(show_date, "local_date")
 
     @app.teardown_appcontext
     def close_db(_):

@@ -47,3 +47,9 @@ code {overflow-wrap:anywhere;user-select:all}
 .multiline {white-space:pre-wrap;overflow-wrap:anywhere}
 dt {font-weight:650}dd {margin:0 0 9px}
 [hidden] {display:none!important}
+.reference {display:grid;gap:8px;margin:14px 0;padding:14px 16px;border:1px solid #c2d2c8;border-radius:12px;background:#fff}
+.reference h2 {margin:0}.reference p {margin:0}.reference .actions {margin:4px 0 0}
+.reference code {font-size:1.05rem;padding:8px 10px;border-radius:7px;background:#eef4ef;letter-spacing:.02em}
+.copy-status {font-size:.9rem;color:#175e50}
+.offscreen {position:fixed;left:-9999px;top:0;opacity:0}
+footer {margin-top:32px;padding-top:12px;border-top:1px solid #becdc6}

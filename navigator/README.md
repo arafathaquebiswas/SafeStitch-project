@@ -27,7 +27,7 @@ Exactly one Platform Admin is the **Head Admin**. The Head Admin is created on t
 
 Each request keeps a history of who submitted, forwarded, reviewed and resubmitted it. Normal users see the decisions and notes, but not staff names.
 
-**Incident reports go straight to the Institution Administrator.** For example, a student photographs a broken emergency light and pins it to the sixth floor. The Institution Administrator moves it through **Reported → Under review → Repair in progress → Resolved**. They set a responsible person and a deadline and attach a repair photo. The student checks the outcome under **Track a request** with their reference. A failed inspection item opens a repair the same way.
+**Incident reports go straight to the Institution Administrator.** For example, a student photographs a broken emergency light and pins it to the sixth floor. The Institution Administrator moves it through **Reported → Under review → Repair in progress → Resolved**. They set a responsible person and a deadline and attach a repair photo. The student checks the outcome under **Track a request** with their reference. The report page has **Copy reference** and **Save or share as PDF**, so the reference can be kept outside the app (notes, email, Files) and still works after the app is reinstalled. Anyone with the reference can see the report, so it should be shared only with people the reporter trusts. A failed inspection item opens a repair the same way.
 
 ## Run the campus service
 
@@ -48,6 +48,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - `--public-url` is the address phones use. It is printed in every equipment QR label, so choose it before printing labels. Shared installations must use HTTPS; plain http is accepted only for `localhost`, `127.0.0.1` and the emulator address `10.0.2.2`.
 - The defaults (`http://10.0.2.2:8766`, port 8766) suit the Android emulator on the same Mac.
 - `instance/` and `.venv/` are git-ignored. Back up the database file. It holds the blueprints and photos.
+- Times are stored in UTC and shown in Bangladesh time (Asia/Dhaka, UTC+6), for example "1 Dec 2026, 6:26 PM". Deadlines and expiry warnings use the date in Bangladesh.
 
 **Authorize a staff phone.** A Platform Admin opens **Staff**, enters the person's name and role (and institution, for an Institution Administrator), and gets a one-time invitation code valid for 24 hours. The staff member opens **Campus safety** in the app, chooses **Set up a staff device** and enters the code. That phone then stays authorized for a year, and the app has no sign-in or sign-out screens. **Revoke device** on the Staff page withdraws it.
 
@@ -65,7 +66,7 @@ With a calibrated floor and a position on the route, **Navigate** shows your nex
 ## Show your position
 
 - **Live phone location.** Select **Use phone location** and grant foreground location access. The app displays coordinates and horizontal accuracy as Android provides fixes. To show the dot on your floor, use **Edit paths → Align scale and north → Geographic coordinates** with two widely separated landmarks of known latitude and longitude. Select the physical floor yourself.
-- **Indoor walking estimate.** Align the map using those coordinates or the measured straight-line distance and magnetic bearing between two landmarks. In **Navigate**, select your actual starting landmark and tap **I’m at…**. Set your approximate metres per step, then select **Estimate as I walk**. Hold the phone flat with the top pointing forward. A supported step sensor and rotation-vector sensor provide the estimate. Confirm another known point to correct drift.
+- **Indoor walking estimate.** Align the map using those coordinates or the measured straight-line distance and magnetic bearing between two landmarks. In **Navigate**, select your actual starting landmark and tap **I’m at…**. Set your approximate metres per step, then select **Estimate as I walk**. Hold the phone flat with the top pointing forward. The app counts steps with the phone's step sensor, or with the accelerometer on phones that have none (or when physical activity access is off), and reads the heading from the compass sensors. While you walk along a marked corridor the estimate stays on that corridor; turning into a room leaves it. The screen stays on during a walk or live location, because a screen time-out would pause it. Confirm another known point to correct drift.
 - **Safety symbols.** Add a fire exit, fire assembly point, earthquake assembly point, or flood shelter using the designation on the current campus safety plan. Registered equipment appears on approved floors too. These pins are reference information. The route finder calculates everyday walking routes between landmarks.
 
 Imported drawings, map alignment and reviewed corridors are saved in the app’s private storage. Live positions stay in memory. Location and motion listeners run while the app is in the foreground.

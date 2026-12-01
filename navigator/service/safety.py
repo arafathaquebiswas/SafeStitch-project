@@ -1,12 +1,12 @@
 import json
 import uuid
-from datetime import date, timedelta
+from datetime import timedelta
 from html import escape
 
 from flask import Blueprint, Response, abort, current_app, flash, g, redirect, render_template, request, url_for
 
-from common import (can_manage, campus_id, check_scope, db, day, field, now, one, operation,
-                    private_status, remember, require, rows, staff_role, token, version)
+from common import (can_manage, campus_id, check_scope, db, day, field, local_today, now, one, operation,
+                    private_status, remember, require, rows, show_time, staff_role, token, version)
 from documents import label_pdf, manual_pdf, paragraphs, pdf_text, photo
 from maps import catalog, map_pin
 
@@ -74,6 +74,22 @@ def incident(iid):
     events = rows("SELECT id,status,note,created,photo IS NOT NULL AS has_photo FROM events WHERE incident=? ORDER BY id",(iid,))
     return render_template("incident.html", item=item, events=events, states=STATES,
                            manageable=can_manage(item["campus"]), urgencies=URGENCY)
+
+
+@safety.get("/incidents/<iid>/report-reference.pdf")
+def reference_receipt(iid):
+    """A small PDF the reporter can save or share, so the private reference survives a reinstall."""
+    item = issue_info(iid)
+    school = require("SELECT name FROM institutions WHERE id=?", (item["campus"],))["name"]
+    data = pdf_text("Incident report reference", [
+        ("Private reference", item["receipt"]), ("Institution", school), ("Location", item["location"]),
+        ("Reported (Bangladesh time)", show_time(item["created"])), ("Status when saved", item["status"]),
+        ("Campus service", current_app.config["PUBLIC_URL"]),
+    ], "<h2>Check progress later</h2><p>Open the campus service, choose Track a request and enter the private reference. "
+       "Keep this file private: anyone who has the reference can see the report and its photos.</p>")
+    response = Response(data, mimetype="application/pdf")
+    response.headers["Content-Disposition"] = 'attachment; filename="report-reference.pdf"'
+    return response
 
 
 @safety.get("/incidents/<iid>/photo/<int:event>")
@@ -247,7 +263,7 @@ def inspection_pdf(sid):
     for a in json.loads(s["answers"]):
         body += "<p><b>"+escape(a["result"])+"</b> &nbsp; "+escape(a["question"])+"</p>"+paragraphs(a["note"])
     data = pdf_text("Equipment inspection", [("Equipment",s["name"]),("Equipment ID",s["code"]),("Location",s["location"]),
-                    ("Inspector",s["inspector_name"]),("Recorded",s["created"]),("Result",s["result"]+" · "+str(s["score"])+"%")],
+                    ("Inspector",s["inspector_name"]),("Recorded (Bangladesh time)",show_time(s["created"])),("Result",s["result"]+" · "+str(s["score"])+"%")],
                     body,s["photo"])
     return Response(data,mimetype="application/pdf")
 
@@ -261,7 +277,7 @@ def dashboard():
                   WHERE (? IS NULL OR campus=?) ORDER BY created DESC,rowid DESC""", (campus,campus))
     checks = rows("""SELECT s.id,s.name,s.code,s.result,s.created FROM inspections s JOIN equipment e ON e.id=s.asset
                   WHERE (? IS NULL OR e.campus=?) ORDER BY s.created DESC,s.rowid DESC""",(campus,campus))
-    today = date.today()
+    today = local_today()
     expiries = rows("""SELECT id,code,name,expiry FROM equipment WHERE expiry<>'' AND expiry<=?
                        AND (? IS NULL OR campus=?) ORDER BY expiry""", ((today+timedelta(days=30)).isoformat(),campus,campus))
     active = [i for i in issues if i["status"]!="Resolved"]

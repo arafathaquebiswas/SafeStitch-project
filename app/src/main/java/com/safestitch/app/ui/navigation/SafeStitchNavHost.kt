@@ -38,7 +38,6 @@ import com.safestitch.app.ui.admin.SqlDatabaseScreen
 import com.safestitch.app.ui.admin.SyncScreen
 import com.safestitch.app.ui.admin.UsersScreen
 import com.safestitch.app.ui.camera.PhotoCaptureScreen
-import com.safestitch.app.ui.chat.GeminiChatScreen
 import com.safestitch.app.ui.checkpoint.CheckpointFormScreen
 import com.safestitch.app.ui.dashboard.DashboardScreen
 import com.safestitch.app.ui.history.CapturedInspectionsScreen
@@ -113,7 +112,6 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
                     onOpenCapturedInspectionDetail = { id -> nav.navigate(CapturedInspectionDetailRoute(id)) },
                     // A fresh History screen filtered to this code (not the History tab's last state).
                     onNavigateToEquipmentHistory = { code -> switchTab(HistoryRoute(equipmentCode = code), restore = false) },
-                    onOpenChat = { nav.navigate(GeminiChatRoute) },
                     onRegisterEquipment = { code -> nav.navigate(CheckpointFormRoute(code = code)) },
                     onReportHazard = { code -> nav.navigate(HazardReportRoute(checkpointCode = code)) },
                     onOpenHazards = { nav.navigate(HazardListRoute) },
@@ -282,7 +280,6 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
             composable<HazardDetailRoute> { entry ->
                 HazardDetailScreen(container = container, user = user, hazardId = entry.toRoute<HazardDetailRoute>().hazardId, onBack = { nav.popBackStack() })
             }
-            composable<GeminiChatRoute> { GeminiChatScreen(container = container, onBack = { nav.popBackStack() }) }
         }
     }
 }

@@ -68,6 +68,45 @@ class FloorPlanTest {
         assertTrue(suggestCorridors(reviewed, pixels).isEmpty())
     }
 
+    @Test fun walkingEstimateFollowsCorridorsButCanLeaveThem() {
+        // A corridor along y = 100 from x = 0 to x = 400.
+        val plan = FloorPlan("m", "M", 500, 500, listOf(place(1, 0.0, 100.0), place(2, 400.0, 100.0)),
+            listOf(Corridor(1, 2)))
+        // Walking along the corridor with a little heading error stays on it.
+        val along = plan.matchStep(PlanPoint(100.0, 100.0), PlanPoint(120.0, 104.0), maxDistance = 30.0)
+        assertEquals(120.0, along.x, 1e-9)
+        assertEquals(100.0, along.y, 1e-9)
+        // Turning into a room (across the corridor) is not pulled back.
+        val across = plan.matchStep(PlanPoint(100.0, 100.0), PlanPoint(101.0, 120.0), maxDistance = 30.0)
+        assertEquals(PlanPoint(101.0, 120.0), across)
+        // Too far from the corridor to belong to it.
+        val far = plan.matchStep(PlanPoint(100.0, 150.0), PlanPoint(120.0, 150.0), maxDistance = 30.0)
+        assertEquals(PlanPoint(120.0, 150.0), far)
+        // A floor without corridors leaves the estimate unchanged.
+        val bare = FloorPlan("b", "B", 500, 500)
+        assertEquals(PlanPoint(5.0, 5.0), bare.matchStep(PlanPoint(0.0, 0.0), PlanPoint(5.0, 5.0), 30.0))
+    }
+
+    @Test fun accelerometerCountsOneStepPerStride() {
+        val detector = AccelerometerStepDetector()
+        var steps = 0
+        var time = 0L
+        // Ten strides at about 2 steps a second: a peak near 13 m/s² and a trough near 7 m/s², sampled at 50 Hz.
+        repeat(10) {
+            for (i in 0 until 25) {
+                val wave = 9.81 + 3.2 * kotlin.math.sin(2 * Math.PI * i / 25)
+                if (detector.onSample(time, 0f, 0f, wave.toFloat())) steps++
+                time += 20_000_000L
+            }
+        }
+        assertEquals(10, steps)
+        // Standing still (gravity only, with sensor noise) counts nothing.
+        val still = AccelerometerStepDetector()
+        var noise = 0
+        for (i in 0 until 500) if (still.onSample(i * 20_000_000L, 0.05f, -0.04f, (9.81 + 0.15 * kotlin.math.sin(i * 1.7)).toFloat())) noise++
+        assertEquals(0, noise)
+    }
+
     @Test fun libraryGroupsFloorsByBuilding() {
         val ground = FloorPlan("a", "North Campus · Library · Ground", 10, 10, publicationKey = "k1",
             building = "North Campus · Library", level = "Ground")

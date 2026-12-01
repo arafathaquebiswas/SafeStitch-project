@@ -114,6 +114,39 @@ data class FloorPlan(
     }
     fun contains(p: PlanPoint) = p.x in 0.0..width.toDouble() && p.y in 0.0..height.toDouble()
 
+    /**
+     * Map matching for the walking estimate. People walk along corridors, so a step that heads along a
+     * marked corridor (within [maxTurnDegrees]) and lands within [maxDistance] pixels of it is moved onto
+     * that corridor, which stops small heading errors from adding up. A step heading across a corridor,
+     * for example into a room, is left where it is.
+     */
+    fun matchStep(from: PlanPoint, to: PlanPoint, maxDistance: Double, maxTurnDegrees: Double = 30.0): PlanPoint {
+        val stepX = to.x - from.x
+        val stepY = to.y - from.y
+        val stepLength = hypot(stepX, stepY)
+        if (stepLength == 0.0) return to
+        val byId = landmarks.associateBy { it.id }
+        val minCos = cos(Math.toRadians(maxTurnDegrees))
+        var best = to
+        var bestDistance = maxDistance
+        for ((a, b) in corridors) {
+            val start = byId[a]?.point ?: continue
+            val end = byId[b]?.point ?: continue
+            val dx = end.x - start.x
+            val dy = end.y - start.y
+            val length = hypot(dx, dy)
+            if (length == 0.0 || abs(stepX * dx + stepY * dy) / (stepLength * length) < minCos) continue
+            val t = (((to.x - start.x) * dx + (to.y - start.y) * dy) / (length * length)).coerceIn(0.0, 1.0)
+            val onCorridor = PlanPoint(start.x + t * dx, start.y + t * dy)
+            val distance = to.distance(onCorridor)
+            if (distance <= bestDistance) {
+                best = onCorridor
+                bestDistance = distance
+            }
+        }
+        return best
+    }
+
     fun withoutPlace(id: Int) = copy(
         places = places.filter { it.id != id },
         corridors = corridors.filter { it.a != id && it.b != id },

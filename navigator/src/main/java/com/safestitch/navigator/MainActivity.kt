@@ -23,6 +23,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
@@ -172,14 +173,22 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
         if (!gps) model.message = "Location access is off. You can still choose a known landmark on the floor plan."
     }
     val motionPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        walking = granted && anchored != null && !needsAnchor
-        if (!granted) walkStatus = "Physical activity permission is off. Your last confirmed point is still available."
+        // Without the permission the walk still runs: steps are counted from the accelerometer instead.
+        walking = anchored != null && !needsAnchor
+        if (!granted) walkStatus = "Counting steps with the motion sensor because physical activity access is off."
+    }
+    // A screen time-out pauses the app and would stop the walk or live location halfway, so keep it on meanwhile.
+    val view = LocalView.current
+    DisposableEffect(view, gps, walking) {
+        view.keepScreenOn = gps || walking
+        onDispose { view.keepScreenOn = false }
     }
     WalkingSensors(walking, floor.alignment, { bearing ->
         val p = anchored
         val calibration = floor.alignment
         if (walking && p != null && calibration != null) {
-            val next = calibration.step(p, bearing, stepLength.toDoubleOrNull() ?: 0.72)
+            val stepped = calibration.step(p, bearing, stepLength.toDoubleOrNull() ?: 0.72)
+            val next = floor.matchStep(p, stepped, CORRIDOR_MATCH_METRES * calibration.pixelsPerMetre)
             if (floor.contains(next)) {
                 anchored = next
                 stepCount++
@@ -351,6 +360,9 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
 }
 
 private fun timeNow(): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
+
+// How far a step that heads along a corridor may land from it and still be placed on it.
+private const val CORRIDOR_MATCH_METRES = 3.0
 
 @Composable
 private fun MapEditor(floor: FloorPlan, model: NavigatorModel, linking: Boolean, first: Int?, changeTool: (Boolean) -> Unit, align: () -> Unit) {
