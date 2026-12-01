@@ -15,6 +15,38 @@ from common import show_date
 pdf_lock = threading.Lock()
 
 
+IMAGE_SIGNATURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
+
+
+def is_pdf(data):
+    return data.startswith(b"%PDF")
+
+
+def plan_document(data):
+    """The uploaded floor plan as a PDF. Evacuation plans are often PNG or JPEG pictures; those become a one-page PDF."""
+    if not data or len(data) > 12 * 1024 * 1024:
+        raise ValueError("Choose a PDF, PNG or JPEG floor plan up to 12 MB.")
+    if is_pdf(data):
+        return data
+    if not data.startswith(IMAGE_SIGNATURES):
+        raise ValueError("Choose a PDF, PNG or JPEG floor plan.")
+    try:
+        with warnings.catch_warnings(), Image.open(io.BytesIO(data)) as picture:
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            if picture.width * picture.height > 45_000_000:
+                raise ValueError("Choose a smaller image.")
+            upright = ImageOps.exif_transpose(picture).convert("RGBA")
+            upright.thumbnail((4000, 4000))
+            flat = Image.new("RGB", upright.size, "white")
+            flat.paste(upright, mask=upright.split()[-1])   # transparent areas become white paper
+            out = io.BytesIO()
+            flat.save(out, "PNG")
+    except (OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise ValueError("This image could not be read. Choose a PNG or JPEG.") from exc
+    with pdf_lock, pymupdf.open(stream=out.getvalue(), filetype="png") as picture_doc:
+        return picture_doc.convert_to_pdf()
+
+
 def floor_page(data, number):
     if not data or len(data) > 12 * 1024 * 1024:
         raise ValueError("Choose a PDF up to 12 MB.")

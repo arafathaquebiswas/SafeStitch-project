@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -31,12 +32,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.max
 import kotlin.math.min
 
 internal val forest = Color(0xff155b50)
 internal val navy = Color(0xff194b9a)
 internal val amber = Color(0xffae5d08)
+internal val emergencyRed = Color(0xffb3261e)
 
 private data class Frame(val left: Float, val top: Float, val scale: Float) {
     fun screen(p: PlanPoint) = Offset(left + p.x.toFloat() * scale, top + p.y.toFloat() * scale)
@@ -47,7 +51,7 @@ private data class Frame(val left: Float, val top: Float, val scale: Float) {
 fun FloorCanvas(
     floor: FloorPlan, bitmap: Bitmap, route: List<Place>, suggestions: List<Corridor>,
     editing: Boolean, selected: Int?, position: PlanPoint?, radius: Double?,
-    estimated: Boolean, onTap: (PlanPoint, Place?) -> Unit,
+    estimated: Boolean, routeColor: Color = forest, heading: Double? = null, onTap: (PlanPoint, Place?) -> Unit,
 ) {
     var zoom by remember(floor.id) { mutableFloatStateOf(1f) }
     var pan by remember(floor.id) { mutableStateOf(Offset.Zero) }
@@ -99,10 +103,10 @@ fun FloorCanvas(
                 val dash = PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 4.dp.toPx()))
                 suggestions.forEach { line(it, amber, 3.dp.toPx(), dash) }
             } else {
+                // Drawn by position: an emergency route starts at "Your position", which is not a floor place.
                 route.zipWithNext().forEach { (a, b) ->
-                    val segment = Corridor(a.id, b.id)
-                    line(segment, Color.White, 7.dp.toPx())
-                    line(segment, forest, 4.dp.toPx())
+                    drawLine(Color.White, f.screen(a.point), f.screen(b.point), 7.dp.toPx(), StrokeCap.Round)
+                    drawLine(routeColor, f.screen(a.point), f.screen(b.point), 4.dp.toPx(), StrokeCap.Round)
                 }
             }
             for (pin in floor.places) {
@@ -127,6 +131,20 @@ fun FloorCanvas(
                     drawCircle(navy.copy(alpha = .13f), min(r, size.maxDimension * 2), at)
                 }
                 val color = if (estimated) amber else navy
+                // Direction beam: where the phone is facing on the drawing (degrees clockwise from its top).
+                if (heading != null) {
+                    val a = Math.toRadians(heading)
+                    val reach = 38.dp.toPx()
+                    fun toward(angle: Double, length: Float) = Offset(at.x + (length * sin(angle)).toFloat(), at.y - (length * cos(angle)).toFloat())
+                    val beam = Path().apply {
+                        moveTo(at.x, at.y)
+                        toward(a - 0.45, reach * 0.8f).let { lineTo(it.x, it.y) }
+                        toward(a, reach).let { lineTo(it.x, it.y) }
+                        toward(a + 0.45, reach * 0.8f).let { lineTo(it.x, it.y) }
+                        close()
+                    }
+                    drawPath(beam, color.copy(alpha = .4f))
+                }
                 drawCircle(Color.White, 9.dp.toPx(), at)
                 drawCircle(color, 6.dp.toPx(), at)
             }

@@ -68,6 +68,82 @@ class FloorPlanTest {
         assertTrue(suggestCorridors(reviewed, pixels).isEmpty())
     }
 
+    @Test fun routesReachFireExitsAndFindTheNearestOne() {
+        // Corridor 1 - 2 - 3 along y = 100; a west exit next to landmark 1 and an east exit next to landmark 3.
+        val plan = FloorPlan("e", "E", 600, 300, listOf(
+            place(1, 50.0, 100.0), place(2, 250.0, 100.0), place(3, 450.0, 100.0),
+            place(10, 20.0, 100.0, PlaceKind.FireExit), place(11, 500.0, 100.0, PlaceKind.FireExit),
+            place(12, 450.0, 250.0, PlaceKind.FireAssembly), place(13, 250.0, 60.0, PlaceKind.Equipment),
+        ), listOf(Corridor(1, 2), Corridor(2, 3)))
+        assertEquals(listOf(1, 2, 3, 11), plan.routeTo(1, 11).map { it.id })
+        assertEquals(listOf(3, 12), plan.routeTo(3, 12).map { it.id })
+        assertEquals(listOf(1, 2), plan.routeTo(1, 2).map { it.id })
+        assertTrue("Equipment is not a walking destination", plan.routeTo(1, 13).isEmpty())
+        assertEquals(10, plan.nearestSafety(1)?.id)   // from the west end
+        assertEquals(11, plan.nearestSafety(3)?.id)   // from the east end
+        assertEquals(12, plan.nearestSafety(2, PlaceKind.FireAssembly)?.id)
+        assertEquals(setOf(10, 11, 12), plan.safetyDestinations.map { it.id }.toSet())
+        // A floor without corridors to the exit offers no route.
+        assertNull(FloorPlan("x", "X", 100, 100, listOf(place(1, 10.0, 10.0), place(2, 90.0, 90.0),
+            place(3, 95.0, 95.0, PlaceKind.FireExit))).nearestSafety(1))
+    }
+
+    @Test fun emergencyRouteStartsWhereThePersonIs() {
+        val plan = FloorPlan("e", "E", 600, 300, listOf(
+            place(1, 50.0, 100.0), place(2, 250.0, 100.0), place(3, 450.0, 100.0),
+            place(10, 20.0, 100.0, PlaceKind.FireExit), place(11, 500.0, 100.0, PlaceKind.FireExit),
+        ), listOf(Corridor(1, 2), Corridor(2, 3)))
+        // Standing between landmarks 2 and 3, the east exit is the closer one.
+        val here = PlanPoint(400.0, 100.0)
+        val east = plan.nearestSafetyFrom(here)
+        assertEquals(YOUR_POSITION_ID, east.first().id)
+        assertEquals(here, east.first().point)
+        assertEquals(listOf(3, 11), east.drop(1).map { it.id })
+        // Near the west end, the west exit.
+        assertEquals(listOf(1, 10), plan.nearestSafetyFrom(PlanPoint(70.0, 100.0)).drop(1).map { it.id })
+        // Distance left is counted from the person's position (100 px at 10 px per metre).
+        assertEquals(10.0, walkingProgress(east, here, 10.0)!!.remainingMetres, 1e-9)
+        // No fire exit on the floor: no emergency route.
+        assertTrue(FloorPlan("n", "N", 100, 100, listOf(place(1, 1.0, 1.0))).nearestSafetyFrom(PlanPoint(5.0, 5.0)).isEmpty())
+    }
+
+    @Test fun turnByTurnGuidanceArrivalAndRerouting() {
+        // A corridor running north (up the drawing): L1 at the bottom, L2 in the middle, L3 at the top.
+        // The exit is east of L2, so walking north the way out is a right turn at L2. 10 px = 1 m.
+        val plan = FloorPlan("g", "G", 300, 600, listOf(
+            place(1, 100.0, 500.0), place(2, 100.0, 300.0), place(3, 100.0, 100.0),
+            place(9, 150.0, 300.0, PlaceKind.FireExit),
+        ), listOf(Corridor(1, 2), Corridor(2, 3)))
+        val start = PlanPoint(100.0, 480.0)
+        val route = plan.routeFrom(start, 9)
+        assertEquals(listOf(YOUR_POSITION_ID, 2, 9), route.map { it.id })
+        val first = guidance(route, start, 10.0)!!
+        assertEquals(Turn.Right, first.turn)
+        assertEquals("In 18 m, turn right towards P9.", first.instruction)
+        // Just before the turn, the exit is announced as straight ahead.
+        val close = PlanPoint(100.0, 305.0)
+        assertEquals("P9 is about 5 m ahead.", guidance(plan.routeFrom(close, 9), close, 10.0)!!.instruction)
+        // Within the arrival radius: arrived.
+        val atExit = PlanPoint(148.0, 300.0)
+        val arrived = guidance(plan.routeFrom(atExit, 9), atExit, 10.0, arriveMetres = 3.0)!!
+        assertTrue(arrived.arrived)
+        assertEquals("You have reached P9.", arrived.instruction)
+        // On the last stretch (past L2, closer to the exit than L2 is): straight to the exit, not back.
+        assertEquals(listOf(YOUR_POSITION_ID, 9), plan.routeFrom(PlanPoint(140.0, 300.0), 9).map { it.id })
+        // Wandering into a room off the corridor: the new way starts from there and goes back via L2.
+        val inRoom = PlanPoint(40.0, 200.0)
+        assertEquals(listOf(YOUR_POSITION_ID, 2, 9), plan.routeFrom(inRoom, 9).map { it.id })
+        assertEquals(PlanPoint(40.0, 200.0), plan.routeFrom(inRoom, 9).first().point)
+        // Turn words and angle wrap-around.
+        assertEquals(Turn.Straight, Turn.of(10.0))
+        assertEquals(Turn.SlightRight, Turn.of(40.0))
+        assertEquals(Turn.Left, Turn.of(-90.0))
+        assertEquals(Turn.Back, Turn.of(178.0))
+        assertEquals(20.0, turnAngle(350.0, 10.0), 1e-9)
+        assertEquals(-20.0, turnAngle(10.0, 350.0), 1e-9)
+        assertEquals(90.0, legAngle(PlanPoint(0.0, 0.0), PlanPoint(5.0, 0.0)), 1e-9)   // east on the drawing
+    }
+
     @Test fun walkingEstimateFollowsCorridorsButCanLeaveThem() {
         // A corridor along y = 100 from x = 0 to x = 400.
         val plan = FloorPlan("m", "M", 500, 500, listOf(place(1, 0.0, 100.0), place(2, 400.0, 100.0)),

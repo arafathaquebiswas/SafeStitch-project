@@ -60,7 +60,7 @@ class CampusDeskActivity : ComponentActivity() {
                 LinearLayout.LayoutParams(0,-2,1f))
         }
         button("Map") { finish() }
-        button("Scan label") { scanning=true; chooseFile(true) }
+        button("Scan label") { scanning=true; chooseFile(listOf("image/*")) }
         button("Service") { configure() }
         column.addView(bar)
         status=TextView(this).apply { setPadding(20,10,20,10);visibility=View.GONE }
@@ -82,7 +82,7 @@ class CampusDeskActivity : ComponentActivity() {
             }
             override fun onShowFileChooser(view: WebView, result: ValueCallback<Array<Uri>>, opts: FileChooserParams): Boolean {
                 callback?.onReceiveValue(null);callback=result;scanning=false
-                chooseFile(opts.acceptTypes.any { it.startsWith("image/") });return true
+                chooseFile(opts.acceptTypes.flatMap { it.split(',') }.map { it.trim() });return true
             }
         }
         browser.webViewClient=object : WebViewClient() {
@@ -136,10 +136,14 @@ class CampusDeskActivity : ComponentActivity() {
         dialog.show()
     }
 
-    private fun chooseFile(image: Boolean) {
+    private fun chooseFile(types: List<String>) {
+        val image=types.any { it.startsWith("image/") }
+        val pdf=types.any { it=="application/pdf" }
         val doc=Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType(if (image) "image/*" else "application/pdf")
-        val chooser=Intent.createChooser(doc,if (image) "Take or select a photo" else "Choose a blueprint PDF")
+        // Floor plans may be a PDF or a picture of the evacuation plan; offer both, and the camera.
+        if (image && pdf) doc.setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES,arrayOf("application/pdf","image/*"))
+        else doc.setType(if (image) "image/*" else "application/pdf")
+        val chooser=Intent.createChooser(doc,when { image && pdf -> "Choose a floor plan (PDF or picture)"; image -> "Take or select a photo"; else -> "Choose a blueprint PDF" })
         if (image) {
             val camera=Intent(MediaStore.ACTION_IMAGE_CAPTURE)
             if (camera.resolveActivity(packageManager)!=null) {

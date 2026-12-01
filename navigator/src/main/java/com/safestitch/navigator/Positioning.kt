@@ -209,3 +209,53 @@ fun WalkingSensors(
         }
     }
 }
+
+/**
+ * Compass heading in degrees clockwise from north (true north when the floor has geographic coordinates),
+ * used for the direction arrow and the beam on the position dot. Reports null when no compass is available.
+ */
+@Composable
+fun DeviceHeading(active: Boolean, alignment: Alignment?, onHeading: (Double?) -> Unit) {
+    val context = LocalContext.current
+    val update = rememberUpdatedState(onHeading)
+    LifecycleResumeEffect(active, alignment) {
+        val manager = context.getSystemService(SensorManager::class.java)
+        val sensor = manager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+            ?: manager.getDefaultSensor(Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR)
+        val correction = alignment?.gpsOrigin?.let {
+            GeomagneticField(it.latitude.toFloat(), it.longitude.toFloat(), 0f, System.currentTimeMillis()).declination
+        } ?: 0f
+        val matrix = FloatArray(9)
+        val rotated = FloatArray(9)
+        val angles = FloatArray(3)
+        var last = Double.NaN
+        var lastTime = 0L
+        val listener = object : SensorEventListener {
+            @Suppress("DEPRECATION")
+            override fun onSensorChanged(event: SensorEvent) {
+                SensorManager.getRotationMatrixFromVector(matrix, event.values)
+                val axes = when (context.getSystemService(WindowManager::class.java).defaultDisplay.rotation) {
+                    Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
+                    Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
+                    Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
+                    else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
+                }
+                SensorManager.remapCoordinateSystem(matrix, axes.first, axes.second, rotated)
+                SensorManager.getOrientation(rotated, angles)
+                val bearing = (Math.toDegrees(angles[0].toDouble()) + correction + 360) % 360
+                // Redraw a few times a second at most, and only for a visible change.
+                if (!last.isNaN() && (event.timestamp - lastTime < 150_000_000L || kotlin.math.abs(turnAngle(last, bearing)) < 2)) return
+                last = bearing
+                lastTime = event.timestamp
+                update.value(bearing)
+            }
+            override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
+        }
+        val registered = active && sensor != null && manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+        if (!registered) update.value(null)
+        onPauseOrDispose {
+            manager.unregisterListener(listener)
+            update.value(null)
+        }
+    }
+}

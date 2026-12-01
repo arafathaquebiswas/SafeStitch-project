@@ -19,7 +19,7 @@ Exactly one Platform Admin is the **Head Admin**. The Head Admin is created on t
 
 **Blueprints are approved before anyone navigates with them.**
 
-1. An Institution Administrator submits the official PDF and page. A normal user can also suggest one; the Institution Administrator forwards it.
+1. An Institution Administrator submits the floor plan for each building and floor: a PDF (choose the page), or a JPG/PNG picture such as a photo or scan of the evacuation plan on the wall. A normal user can also suggest one; the Institution Administrator forwards it.
 2. The submitter marks landmarks, corridors, fire exits, assembly points and shelters, and aligns the scale.
 3. A Platform Admin approves it, rejects it, or requests changes with a note.
 4. After a change request, the submitter edits the markers or replaces the drawing, then chooses **Resubmit for approval**.
@@ -63,11 +63,17 @@ Approved floors from the campus service are marked up on the service, so the app
 
 With a calibrated floor and a position on the route, **Navigate** shows your next landmark and the estimated distance left to your destination. When a phone fix is too broad, the app displays its accuracy and lets you confirm your location at a landmark.
 
+## In an emergency
+
+On any floor with a fire exit, the red **Emergency: show my nearest fire exit** button above the map turns on location and draws a red line from where the person is to the closest fire exit along the marked corridors. The line and the distance update as they move, so it switches to another exit when that one becomes closer. Indoors, where GPS is often too weak, tap **I’m at …** at a known landmark (and optionally **Estimate as I walk**); the red line then starts from that point. The emergency line follows the corridors the administrator marked, so mark every corridor that leads to an exit.
+
+While someone has a live position, a blue card above the map gives Google-style directions, for example "In 14 m, turn right towards Fire Exit 2", with a large arrow that points the way to walk (using the phone's compass) and a beam on the dot showing where the phone faces. The route is always rebuilt from where the person is, so after a missed turn the card says "You left the route" and shows the new way, or switches to another exit when that one is closer. Within 3 m of the destination (2 m with the walking estimate) it says "You have reached …".
+
 ## Show your position
 
 - **Live phone location.** Select **Use phone location** and grant foreground location access. The app displays coordinates and horizontal accuracy as Android provides fixes. To show the dot on your floor, use **Edit paths → Align scale and north → Geographic coordinates** with two widely separated landmarks of known latitude and longitude. Select the physical floor yourself.
 - **Indoor walking estimate.** Align the map using those coordinates or the measured straight-line distance and magnetic bearing between two landmarks. In **Navigate**, select your actual starting landmark and tap **I’m at…**. Set your approximate metres per step, then select **Estimate as I walk**. Hold the phone flat with the top pointing forward. The app counts steps with the phone's step sensor, or with the accelerometer on phones that have none (or when physical activity access is off), and reads the heading from the compass sensors. While you walk along a marked corridor the estimate stays on that corridor; turning into a room leaves it. The screen stays on during a walk or live location, because a screen time-out would pause it. Confirm another known point to correct drift.
-- **Safety symbols.** Add a fire exit, fire assembly point, earthquake assembly point, or flood shelter using the designation on the current campus safety plan. Registered equipment appears on approved floors too. These pins are reference information. The route finder calculates everyday walking routes between landmarks.
+- **Safety symbols.** Add a fire exit, fire assembly point, earthquake assembly point, or flood shelter using the designation on the current campus safety plan. Registered equipment appears on approved floors too. Fire exits, assembly points and shelters can be chosen under **To**, or with **Route to nearest fire exit**. The route follows the corridors to the landmark nearest the marker and finishes with a short straight line to it, which the app points out, so place a landmark close to each exit for the best route.
 
 Imported drawings, map alignment and reviewed corridors are saved in the app’s private storage. Live positions stay in memory. Location and motion listeners run while the app is in the foreground.
 

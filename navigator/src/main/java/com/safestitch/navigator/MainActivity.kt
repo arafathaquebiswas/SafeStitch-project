@@ -21,6 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment as UiAlignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -29,6 +30,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
@@ -149,9 +151,12 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
     val landmarks = floor.landmarks
     var fromId by rememberSaveable { mutableStateOf<Int?>(null) }
     var toId by rememberSaveable { mutableStateOf<Int?>(null) }
+    // Destinations include fire exits, assembly points and shelters, not only landmarks.
+    val destinations = landmarks + floor.safetyDestinations
     val from = landmarks.find { it.id == fromId } ?: landmarks.firstOrNull()
-    val to = landmarks.find { it.id == toId } ?: landmarks.lastOrNull()
-    val route = remember(floor, from, to) { floor.route(from?.id, to?.id) }
+    val to = destinations.find { it.id == toId } ?: landmarks.lastOrNull()
+    val route = remember(floor, from, to) { floor.routeTo(from?.id, to?.id) }
+    val nearestExit = remember(floor, from) { floor.nearestSafety(from?.id) }
     var aligning by rememberSaveable { mutableStateOf(false) }
     var gps by rememberSaveable { mutableStateOf(false) }
     var fix by remember { mutableStateOf<PhoneFix?>(null) }
@@ -212,13 +217,94 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
         fresh.accuracy <= minOf(25.0, minOf(floor.width, floor.height) / (2 * mapScale))
     val position = if (gps) projected?.takeIf { preciseEnough } else anchored
     val uncertainty = if (gps && fresh != null) floor.alignment?.let { fresh.accuracy * it.pixelsPerMetre } else null
+    // Emergency mode: the way from where the person is now to the nearest fire exit.
+    var emergency by rememberSaveable { mutableStateOf(false) }
+    // With a live position the route always starts where the person is, so a missed turn simply gives a
+    // new way from there, the way a car navigator reroutes.
+    val liveRoute = remember(floor, position, emergency, to) {
+        when {
+            position == null -> emptyList()
+            emergency -> floor.nearestSafetyFrom(position)
+            else -> floor.routeFrom(position, to?.id)
+        }
+    }
+    val liveExitRoute = if (emergency) liveRoute else emptyList()
+    val shownRoute = when {
+        liveRoute.isNotEmpty() -> liveRoute
+        emergency && nearestExit != null -> floor.routeTo(from?.id, nearestExit.id)
+        else -> route
+    }
+    var compass by remember { mutableStateOf<Double?>(null) }
+    DeviceHeading(gps || anchored != null, floor.alignment) { compass = it }
+    val headingOnMap = compass?.let { c -> floor.alignment?.let { Math.toDegrees(it.northAngle) + c } }
+    var lastWay by remember(floor) { mutableStateOf<List<Int>>(emptyList()) }
+    var reroutedAt by remember { mutableLongStateOf(0L) }
+    val way = shownRoute.map { it.id }.filter { it != YOUR_POSITION_ID }
+    LaunchedEffect(way) {
+        // Passing waypoints only drops them from the front. Any other change of the way to the same
+        // destination means the person left the route and a new way was chosen.
+        val before = lastWay
+        if (position != null && before.isNotEmpty() && way.isNotEmpty() && way.last() == before.last() &&
+            (0..before.size).none { before.drop(it) == way }) reroutedAt = SystemClock.elapsedRealtime()
+        lastWay = way
+    }
+    val rerouted = reroutedAt > 0 && SystemClock.elapsedRealtime() - reroutedAt < 10_000
 
+    if (!editing && floor.places.any { it.kind == PlaceKind.FireExit }) {
+        Button(onClick = {
+            emergency = true
+            if (!gps && anchored == null) {
+                if (context.canLocate()) gps = true
+                else gpsPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            }
+        }, colors = ButtonDefaults.buttonColors(containerColor = emergencyRed),
+            modifier = Modifier.fillMaxWidth().testTag("emergency-exit")) {
+            Text(if (emergency) "Showing the way to the nearest fire exit" else "Emergency: show my nearest fire exit",
+                fontWeight = FontWeight.Bold)
+        }
+        if (emergency) {
+            val exit = shownRoute.lastOrNull()
+            val metres = floor.alignment?.let { a -> (routeLength(shownRoute) / a.pixelsPerMetre).roundToInt() }
+            Text(when {
+                exit == null -> "No fire exit can be reached along the marked corridors on this floor."
+                liveExitRoute.isNotEmpty() -> "Nearest fire exit: " + exit.name + (metres?.let { " · about $it m" }.orEmpty()) +
+                    ". Follow the red line from your position."
+                gps -> "Finding your position… Until it appears, the red line starts at " + (from?.name ?: "the first landmark") +
+                    ". Indoors, tap “I’m at …” below to set your position yourself."
+                else -> "Red line from " + (from?.name ?: "the first landmark") + " to " + exit.name +
+                    ". Use phone location or tap “I’m at …” to start from where you are."
+            }, color = emergencyRed, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("emergency-status"))
+            TextButton(onClick = { emergency = false }) { Text("Leave emergency route") }
+        }
+    }
+    if (!editing && position != null && mapScale != null && shownRoute.size >= 2) {
+        val rough = gps && (fresh?.accuracy ?: 0f) > 10f
+        val arrive = if (gps) 3.0 else 2.0   // metres from the destination that count as arrived
+        val g = if (rough) null else guidance(shownRoute, position, mapScale, arrive)
+        if (rough) GuidanceCard(null, null, "Your location is ±" + (fresh?.accuracy?.roundToInt() ?: 0) +
+            " m, too rough for turn-by-turn directions. Tap “I’m at …” at a nearby landmark.")
+        else if (g != null) {
+            val ahead = shownRoute.drop(1).firstOrNull { it.point.distance(position) > mapScale } ?: shownRoute.last()
+            val pointer = headingOnMap?.let { turnAngle(it, legAngle(position, ahead.point)) }
+            val behind = pointer != null && kotlin.math.abs(pointer) > 135
+            val note = when {
+                g.arrived && emergency -> floor.places.firstOrNull { it.kind == PlaceKind.FireAssembly }
+                    ?.let { "Leave the building and go to " + it.name + "." } ?: "Leave the building and go to your assembly point."
+                rerouted && behind -> "You left the route. Turn around: this is the new way from where you are."
+                rerouted -> "You left the route. This is the new way from where you are."
+                behind -> "Turn around: the way is behind you."
+                else -> null
+            }
+            GuidanceCard(g, pointer, note)
+        }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(!editing, { editing = false; firstLink = null; model.dismissSuggestions() }, { Text("Navigate") })
         if (!official) FilterChip(editing, { editing = true }, { Text("Edit paths") })
         else Text("Approved floor · saved offline", modifier = Modifier.align(UiAlignment.CenterVertically))
     }
-    FloorCanvas(floor, image, route, model.suggestions, editing, firstLink ?: selected, position, uncertainty, !gps && stepCount > 0) { point, pin ->
+    FloorCanvas(floor, image, shownRoute, model.suggestions, editing, firstLink ?: selected, position, uncertainty,
+        !gps && stepCount > 0, if (emergency) emergencyRed else forest, headingOnMap) { point, pin ->
         if (model.busy) return@FloorCanvas
         if (!editing) { selected = pin?.id; return@FloorCanvas }
         if (!linking) {
@@ -256,7 +342,7 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
             if (pin.kind == PlaceKind.Landmark) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton({ fromId = pin.id }) { Text("Start here") }
                 TextButton({ toId = pin.id }) { Text("Go here") }
-            }
+            } else if (pin.kind in SAFETY_DESTINATIONS) TextButton({ toId = pin.id }) { Text("Go here") }
         }
         Text("Walking route", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         if (landmarks.size < 2) Text(if (official) "Walking paths have not been marked on this published floor."
@@ -264,30 +350,24 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
         else {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Choice("From", from!!.name, landmarks.map { it.name }, { fromId = landmarks[it].id }, Modifier.weight(1f))
-                Choice("To", to!!.name, landmarks.map { it.name }, { toId = landmarks[it].id }, Modifier.weight(1f))
+                Choice("To", to!!.name, destinations.map { if (it.kind == PlaceKind.Landmark) it.name else it.name + " · " + it.kind.label },
+                    { toId = destinations[it].id }, Modifier.weight(1f))
             }
+            // The route to the chosen destination: from the live position when there is one.
+            val described = if (emergency) route else shownRoute
             val detail = when {
-                from == to -> "Choose another destination."
-                route.isEmpty() -> "These places have no connected path. Add a corridor in Edit paths."
+                from == to && liveRoute.isEmpty() -> "Choose another destination."
+                described.isEmpty() -> "These places have no connected path. Add a corridor in Edit paths."
                 else -> {
-                    val pixels = route.zipWithNext().sumOf { (a, b) -> a.point.distance(b.point) }
-                    val length = floor.alignment?.let { (pixels / it.pixelsPerMetre).roundToInt().toString() + " m · " }.orEmpty()
-                    length + route.joinToString(" → ") { it.name }
+                    val length = floor.alignment?.let { (routeLength(described) / it.pixelsPerMetre).roundToInt().toString() + " m · " }.orEmpty()
+                    length + described.joinToString(" → ") { it.name }
                 }
             }
             Text(detail, color = forest, modifier = Modifier.testTag("route-summary"))
-            if (mapScale != null && position != null && floor.contains(position)) {
-                val progress = walkingProgress(route, position, mapScale)
-                if (progress != null) {
-                    val update = when {
-                        gps && fresh != null && fresh.accuracy > 8 -> "Location is too approximate for walking progress."
-                        progress.offsetMetres > maxOf(2.0, fresh?.accuracy?.toDouble() ?: 0.0) -> "Position is away from this route. Confirm a nearby landmark."
-                        progress.remainingMetres < 1.0 -> "Estimated position is near " + progress.next.name + "."
-                        else -> "Next landmark · " + progress.next.name + " · about " + progress.remainingMetres.roundToInt() + " m remaining"
-                    }
-                    Text(update, modifier = Modifier.testTag("route-progress"))
-                }
-            }
+            if (described.size >= 2 && described.last().kind != PlaceKind.Landmark) Text(
+                "The last stretch, from " + described[described.size - 2].name + " to " + described.last().name +
+                    ", is a straight line on the drawing. Follow the exit signs there.",
+                style = MaterialTheme.typography.bodySmall)
         }
         HorizontalDivider()
         Text("My location", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -389,6 +469,30 @@ private fun MapEditor(floor: FloorPlan, model: NavigatorModel, linking: Boolean,
             style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = align, enabled = floor.landmarks.size >= 2 && !model.busy) {
             Text(if (floor.alignment == null) "Align scale and north" else "Edit map alignment")
+        }
+    }
+}
+
+/** Google-style direction card: a big arrow (pointing the way when the phone has a compass) and the next step. */
+@Composable
+private fun GuidanceCard(guidance: Guidance?, pointer: Double?, note: String?) {
+    val arrived = guidance?.arrived == true
+    Card(colors = CardDefaults.cardColors(containerColor = if (arrived) forest else navy),
+        modifier = Modifier.fillMaxWidth().testTag("guidance")) {
+        Row(Modifier.padding(14.dp), verticalAlignment = UiAlignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (guidance != null) Text(if (arrived) "✓" else "↑", color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.rotate(if (arrived) 0f else (pointer?.toFloat() ?: guidance.turn.degrees)).testTag("guidance-arrow"))
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (guidance != null) {
+                    Text(guidance.instruction, color = Color.White, style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold, modifier = Modifier.testTag("guidance-text"))
+                    if (!arrived) Text("About " + guidance.remainingMetres.roundToInt() + " m to go" +
+                        (if (pointer != null) " · the arrow points the way to walk" else ""),
+                        color = Color.White.copy(alpha = .85f), style = MaterialTheme.typography.bodySmall)
+                }
+                note?.let { Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.testTag("guidance-note")) }
+            }
         }
     }
 }

@@ -274,6 +274,25 @@ class CampusWorkflows(unittest.TestCase):
         self.assertEqual(self.other.get(path+"/report-reference.pdf").status_code,404)
         self.assertEqual(self.facilities.get(path+"/report-reference.pdf").status_code,200)
 
+    def test_evacuation_plan_picture_becomes_a_floor(self):
+        out=io.BytesIO(); Image.new("RGBA",(300,200),(0,0,0,0)).save(out,"PNG")   # transparent background
+        r=self.post(self.facilities,"/plans",campus="1",building="Annex",floor="Ground",page="3",
+                    pdf=(io.BytesIO(out.getvalue()),"evacuation.png"))
+        self.assertEqual(r.status_code,303,r.data)   # the page number is ignored for a picture
+        graph=self.plan_graph(self.facilities,r.location)
+        self.assertEqual(graph["width"],1600)
+        self.assertLessEqual(abs(graph["height"]-1067),1)
+        original=self.facilities.get(r.location+"/blueprint.pdf")
+        self.assertEqual(original.mimetype,"application/pdf")
+        self.assertTrue(original.data.startswith(b"%PDF"))
+        drawing=Image.open(io.BytesIO(self.facilities.get(r.location+"/drawing.png").data)).convert("RGB")
+        self.assertEqual(drawing.getpixel((10,10)),(255,255,255))   # transparency becomes white paper
+        jpg=io.BytesIO(); Image.new("RGB",(200,300),"white").save(jpg,"JPEG")
+        self.assertEqual(self.post(self.facilities,"/plans",campus="1",building="Annex",floor="First",page="1",
+                                   pdf=(io.BytesIO(jpg.getvalue()),"plan.jpg")).status_code,303)
+        self.assertEqual(self.post(self.facilities,"/plans",campus="1",building="Annex",floor="Roof",page="1",
+                                   pdf=(io.BytesIO(b"GIF89a not supported"),"plan.gif")).status_code,400)
+
     def test_racing_head_initialization(self):
         path=str(Path(self.tmp.name)/"race.sqlite")
         from campus import database

@@ -6,7 +6,7 @@ from flask import Blueprint, Response, abort, flash, g, jsonify, redirect, rende
 
 from common import (can_manage, campus_id, check_scope, db, digest, field, now, one, operation,
                     private_status, remember, require, rows, staff_role, token, version)
-from documents import floor_page
+from documents import floor_page, is_pdf, plan_document
 
 
 maps = Blueprint("maps", __name__)
@@ -111,9 +111,10 @@ def library():
         return redirect(url_for("maps.detail", pid=old["id"]), 303)
     file = request.files.get("pdf")
     if not file:
-        raise ValueError("Select a blueprint PDF.")
-    page = int(field("page"))
-    data = file.read(12 * 1024 * 1024 + 1)
+        raise ValueError("Select a floor plan: a PDF, PNG or JPEG.")
+    upload = file.read(12 * 1024 * 1024 + 1)
+    data = plan_document(upload)
+    page = int(field("page")) if is_pdf(upload) else 1   # a picture is always one page
     image, width, height = floor_page(data, page)
     graph = json.dumps(dict(width=width,height=height,places=[],corridors=[]))
     pid, receipt = uuid.uuid4().hex, token()
@@ -172,9 +173,10 @@ def edit(pid):
 def replace_drawing(pid):
     file = request.files.get("pdf")
     if not file:
-        raise ValueError("Select a blueprint PDF.")
-    page = int(field("page"))
-    data = file.read(12 * 1024 * 1024 + 1)
+        raise ValueError("Select a floor plan: a PDF, PNG or JPEG.")
+    upload = file.read(12 * 1024 * 1024 + 1)
+    data = plan_document(upload)
+    page = int(field("page")) if is_pdf(upload) else 1   # a picture is always one page
     image, width, height = floor_page(data, page)
     with db():
         db().execute("BEGIN IMMEDIATE")

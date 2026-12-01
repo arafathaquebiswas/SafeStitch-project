@@ -103,6 +103,61 @@ data class FloorPlan(
 ) {
     val landmarks get() = places.filter { it.kind == PlaceKind.Landmark }
 
+    /** Fire exits, assembly points and shelters: places people may need to walk to in an emergency. */
+    val safetyDestinations get() = places.filter { it.kind in SAFETY_DESTINATIONS }
+
+    /**
+     * Walking route to a landmark or to a safety marker. Safety markers are not on the corridor
+     * network, so the route goes to the landmark nearest the marker and ends with a straight line to it.
+     */
+    fun routeTo(from: Int?, to: Int?): List<Place> {
+        val target = places.find { it.id == to } ?: return emptyList()
+        if (target.kind == PlaceKind.Landmark) return route(from, to)
+        if (target.kind !in SAFETY_DESTINATIONS) return emptyList()
+        val approach = landmarks.minByOrNull { it.point.distance(target.point) } ?: return emptyList()
+        val path = route(from, approach.id)
+        return if (path.isEmpty()) emptyList() else path + target
+    }
+
+    /**
+     * Route from a live position to [to]: a short walk to the best corridor landmark, then along the
+     * corridors. It starts with a "Your position" stop that is not one of the floor's places, and is
+     * rebuilt whenever the position changes, so leaving the planned way simply gives a new way.
+     */
+    fun routeFrom(position: PlanPoint, to: Int?): List<Place> {
+        val here = Place(YOUR_POSITION_ID, "Your position", position)
+        val target = places.find { it.id == to }
+        // Already on the last stretch to a safety marker (closer to it than the corridor point it is
+        // reached from): go straight there instead of back to the corridor.
+        if (target != null && target.kind in SAFETY_DESTINATIONS) {
+            val approach = landmarks.minByOrNull { it.point.distance(target.point) }
+            if (approach != null && position.distance(target.point) <= approach.point.distance(target.point)) return listOf(here, target)
+        }
+        var best: List<Place> = emptyList()
+        var bestLength = Double.POSITIVE_INFINITY
+        for (start in landmarks) {
+            val path = routeTo(start.id, to)
+            if (path.isEmpty()) continue
+            val length = position.distance(start.point) + routeLength(path)
+            if (length < bestLength) {
+                best = listOf(here) + path
+                bestLength = length
+            }
+        }
+        return best
+    }
+
+    /** Emergency route from a live position to the closest reachable marker of [kind]; empty if none. */
+    fun nearestSafetyFrom(position: PlanPoint, kind: PlaceKind = PlaceKind.FireExit): List<Place> =
+        places.filter { it.kind == kind }.map { routeFrom(position, it.id) }.filter { it.isNotEmpty() }
+            .minByOrNull { routeLength(it) }.orEmpty()
+
+    /** The marker of [kind] with the shortest walking route from [from], or null if none is reachable. */
+    fun nearestSafety(from: Int?, kind: PlaceKind = PlaceKind.FireExit): Place? =
+        places.filter { it.kind == kind }
+            .mapNotNull { marker -> routeTo(from, marker.id).takeIf { it.isNotEmpty() }?.let { marker to routeLength(it) } }
+            .minByOrNull { it.second }?.first
+
     // Floors downloaded before the service sent building and level are named "Institution · Building · Floor".
     val buildingLabel: String get() = building?.takeIf { it.isNotBlank() }
         ?: if (publicationKey != null && " · " in name) name.substringBeforeLast(" · ") else LOCAL_BUILDING
@@ -183,7 +238,15 @@ data class FloorPlan(
     }
 }
 
-data class RouteProgress(val next: Place, val remainingMetres: Double, val offsetMetres: Double)
+/** Id of the "Your position" stop at the start of an emergency route; never used by a real place. */
+const val YOUR_POSITION_ID = Int.MIN_VALUE
+
+val SAFETY_DESTINATIONS = setOf(PlaceKind.FireExit, PlaceKind.FireAssembly, PlaceKind.EarthquakeAssembly, PlaceKind.FloodShelter)
+
+/** Length of a route in drawing pixels. */
+fun routeLength(route: List<Place>): Double = route.zipWithNext().sumOf { (a, b) -> a.point.distance(b.point) }
+
+data class RouteProgress(val next: Place, val remainingMetres: Double, val offsetMetres: Double, val nextIndex: Int = -1)
 
 fun walkingProgress(route: List<Place>, point: PlanPoint, pixelsPerMetre: Double): RouteProgress? {
     if (route.size < 2 || pixelsPerMetre <= 0) return null
@@ -200,8 +263,8 @@ fun walkingProgress(route: List<Place>, point: PlanPoint, pixelsPerMetre: Double
         val offset = point.distance(PlanPoint(a.x + t * dx, a.y + t * dy)) / pixelsPerMetre
         if (closest == null || offset < closest.offsetMetres) {
             val atTurn = (1 - t) * length < pixelsPerMetre
-            val next = if (atTurn && i + 2 <= route.lastIndex) route[i + 2] else route[i + 1]
-            closest = RouteProgress(next, (remaining - t * length).coerceAtLeast(0.0) / pixelsPerMetre, offset)
+            val nextIndex = if (atTurn && i + 2 <= route.lastIndex) i + 2 else i + 1
+            closest = RouteProgress(route[nextIndex], (remaining - t * length).coerceAtLeast(0.0) / pixelsPerMetre, offset, nextIndex)
         }
         remaining -= length
     }
@@ -242,4 +305,53 @@ fun suggestCorridors(floor: FloorPlan, pixels: IntArray): List<Corridor> {
         }
     }
     return result.filterNot { it in floor.corridors }
+}
+
+/** Direction of a walking leg on the drawing, in degrees clockwise from the top of the drawing. */
+fun legAngle(from: PlanPoint, to: PlanPoint): Double = Math.toDegrees(atan2(to.x - from.x, from.y - to.y))
+
+/** Signed difference between two directions, in -180..180 degrees; positive means to the right. */
+fun turnAngle(fromDegrees: Double, toDegrees: Double): Double = ((toDegrees - fromDegrees) % 360 + 540) % 360 - 180
+
+enum class Turn(val words: String, val degrees: Float) {
+    Straight("Go straight", 0f), SlightLeft("Bear left", -45f), Left("Turn left", -90f), SharpLeft("Turn sharply left", -135f),
+    SlightRight("Bear right", 45f), Right("Turn right", 90f), SharpRight("Turn sharply right", 135f),
+    Back("Turn around", 180f), Arrive("Arrive", 0f);
+
+    companion object {
+        fun of(angle: Double): Turn {
+            val size = abs(angle)
+            return when {
+                size < 25 -> Straight
+                size >= 165 -> Back
+                angle < 0 -> if (size < 60) SlightLeft else if (size < 135) Left else SharpLeft
+                else -> if (size < 60) SlightRight else if (size < 135) Right else SharpRight
+            }
+        }
+    }
+}
+
+data class Guidance(val turn: Turn, val instruction: String, val remainingMetres: Double, val arrived: Boolean)
+
+/**
+ * Google-style guidance for walking [route] from [position]: the next manoeuvre and its distance, or
+ * arrival once the destination is within [arriveMetres]. Null when the route is too short to follow.
+ */
+fun guidance(route: List<Place>, position: PlanPoint, pixelsPerMetre: Double, arriveMetres: Double = 3.0): Guidance? {
+    if (route.size < 2 || pixelsPerMetre <= 0) return null
+    val destination = route.last()
+    val progress = walkingProgress(route, position, pixelsPerMetre) ?: return null
+    if (position.distance(destination.point) / pixelsPerMetre <= arriveMetres || progress.remainingMetres <= arriveMetres) {
+        return Guidance(Turn.Arrive, "You have reached " + destination.name + ".", 0.0, true)
+    }
+    val index = progress.nextIndex.coerceIn(1, route.lastIndex)
+    val metres = maxOf(1, (position.distance(route[index].point) / pixelsPerMetre).roundToInt())
+    if (index == route.lastIndex) {
+        return Guidance(Turn.Straight, destination.name + " is about " + metres + " m ahead.", progress.remainingMetres, false)
+    }
+    val turn = Turn.of(turnAngle(legAngle(route[index - 1].point, route[index].point), legAngle(route[index].point, route[index + 1].point)))
+    val toward = route[index + 1].name
+    val text = if (turn == Turn.Straight) "Go straight for about $metres m, past " + route[index].name + "."
+        else "In $metres m, " + turn.words.lowercase() + " towards " + toward + "."
+    return Guidance(turn, text, progress.remainingMetres, false)
 }
