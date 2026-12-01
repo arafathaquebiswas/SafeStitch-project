@@ -1,0 +1,246 @@
+import io
+import json
+import re
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from threading import Barrier, Thread
+
+import pymupdf
+from PIL import Image
+
+from campus import app_for, initialize_head
+
+
+def example_pdf():
+    with pymupdf.open() as d:
+        p = d.new_page(width=400,height=240)
+        p.draw_rect(pymupdf.Rect(12,12,388,228));p.draw_line((180,12),(180,120))
+        d.new_page(width=240,height=400)
+        return d.tobytes()
+
+
+def example_photo():
+    out=io.BytesIO()
+    Image.new("RGB",(60,40),"teal").save(out,"JPEG")
+    return out.getvalue()
+
+
+class CampusWorkflows(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path=str(Path(self.tmp.name)/"service.sqlite")
+        invitation=initialize_head(self.path,"Campus owner","North Campus")
+        self.app=app_for(self.path,"http://localhost:8766")
+        self.app.testing=True
+        self.n=0
+        self.head,self.student,self.facilities,self.other,self.peer=[self.app.test_client() for _ in range(5)]
+        self.pair(self.head,invitation)
+        self.post(self.head,"/staff",action="campus",name="South Campus")
+        self.pair(self.facilities,self.invite(self.head,"Facilities","institution",1))
+        self.pair(self.peer,self.invite(self.head,"Deputy","platform"))
+        self.pair(self.other,self.invite(self.peer,"South facilities","institution",2))
+
+    def post(self,client,path,**fields):
+        client.get("/")
+        with client.session_transaction() as s:
+            csrf=s["csrf"]
+        self.n+=1
+        return client.post(path,data={"csrf":csrf,"request_id":str(self.n),**fields})
+
+    def pair(self,client,code):
+        self.assertEqual(self.post(client,"/device",invitation=code).status_code,303)
+
+    def invite(self,client,name,role,campus=None):
+        response=self.post(client,"/staff",name=name,action=role,campus=campus or "")
+        self.assertEqual(response.status_code,200,response.data)
+        return re.search(rb"<code data-invite>([^<]+)",response.data)[1].decode()
+
+    def submit_plan(self,client,page=1):
+        return self.post(client,"/plans",campus="1",building="Teaching block",floor="Ground",page=str(page),
+                         pdf=(io.BytesIO(example_pdf()),"drawing.pdf"))
+
+    def plan_graph(self,client,path):
+        return json.loads(re.search(rb'<script id="floor-data" type="application/json">([^<]+)',client.get(path).data)[1])
+
+    def published(self,page=1):
+        r=self.submit_plan(self.facilities,page)
+        self.assertEqual(r.status_code,303,r.data)
+        path=r.location
+        raw=self.plan_graph(self.facilities,path)
+        raw.update(places=[dict(id=i,name="Point "+str(i),kind="Landmark",point=dict(x=x,y=200)) for i,x in [(1,100),(2,500)]],
+                   corridors=[dict(a=1,b=2)],alignment=dict(origin=dict(x=100,y=200),pixelsPerMetre=20,northAngle=0))
+        self.assertEqual(self.post(self.facilities,path+"/edit",version="1",graph=json.dumps(raw)).status_code,303)
+        self.assertEqual(self.post(self.peer,path.replace("plans","reviews"),decision="Approved",version="2").status_code,303)
+        return path.split("/")[-1]
+
+    def test_roles_and_head(self):
+        with self.assertRaises(ValueError):
+            initialize_head(self.path,"Second head","Other")
+        code=self.invite(self.peer,"Another admin","platform")
+        self.pair(self.app.test_client(),code)
+        self.assertEqual(self.post(self.student,"/device",invitation=code).status_code,403)
+        self.assertEqual(self.facilities.get("/staff").status_code,403)
+        self.assertEqual(self.student.get("/dashboard").status_code,403)
+        self.assertEqual(self.post(self.peer,"/staff/1/revoke").status_code,403)
+        self.assertEqual(self.post(self.peer,"/staff",name="Another",action="head").status_code,400)
+        with closing(sqlite3.connect(self.path)) as con:
+            self.assertEqual(con.execute("SELECT count(*) FROM staff WHERE head=1").fetchone()[0],1)
+            staff=con.execute("SELECT id FROM staff WHERE name='Facilities'").fetchone()[0]
+        self.assertEqual(self.post(self.peer,"/staff/"+str(staff)+"/revoke").status_code,303)
+        self.assertEqual(self.facilities.get("/dashboard").status_code,403)
+
+    def test_moderation_and_versions(self):
+        r=self.submit_plan(self.student)
+        path=r.location;self.assertIn(b"Suggested",self.student.get(path).data)
+        self.assertEqual(self.app.test_client().get(path+"/blueprint.pdf").status_code,404)
+        self.assertEqual(self.other.get(path).status_code,404)
+        self.assertNotIn(b"Teaching block",self.student.get("/plans").data)
+        review=path.replace("plans","reviews")
+        self.assertEqual(self.post(self.facilities,review,decision="Approved",version="1").status_code,403)
+        self.assertEqual(self.post(self.student,review,decision="Approved",version="1").status_code,403)
+        self.assertEqual(self.post(self.facilities,review,decision="Pending",version="1").status_code,303)
+        self.assertEqual(self.post(self.head,review,decision="Approved",version="1").status_code,409)
+        self.assertEqual(self.post(self.head,review,decision="Changes requested",note="Please clarify the page.",version="2").status_code,303)
+        self.assertIn(b"Please clarify the page",self.student.get(path).data)
+        self.assertEqual(self.submit_plan(self.facilities,page=3).status_code,400)
+        old=self.published()
+        data=self.student.get("/api/floors/"+old).json
+        self.assertEqual(len(data["corridors"]),1)
+        self.assertEqual(data["width"],1600)
+        self.assertEqual(self.student.get("/plans/"+old+"/drawing.png").mimetype,"image/png")
+        new=self.published()
+        self.assertNotEqual(old,new)
+        self.assertEqual(self.app.test_client().get("/api/floors/"+old).status_code,404)
+        self.assertEqual(self.student.get("/api/floors/"+new).json["publicationKey"],data["publicationKey"])
+
+    def test_photo_and_repair_receipt(self):
+        pid=self.published()
+        data=dict(campus=1,location="Level 1, desk",description="Light cover is loose",urgency="Priority",plan=pid,x="100",y="200",request_id="same-report")
+        first=self.post(self.student,"/report",photo=(io.BytesIO(example_photo()),"before.jpg"),**data)
+        self.assertEqual(first.status_code,303,first.data)
+        path=first.location
+        self.assertEqual(self.post(self.student,"/report",**data).location,path)
+        reporter=self.app.test_client()
+        self.assertEqual(reporter.get(path).status_code,404)
+        receipt=re.search(rb"<code data-reference>([^<]+)",self.student.get(path).data)[1].decode()
+        self.assertEqual(self.post(reporter,"/track",reference=receipt).location,path)
+        self.assertEqual(reporter.get(path+"/photo/0").mimetype,"image/jpeg")
+        self.assertEqual(self.other.get(path).status_code,404)
+        for version,status in enumerate(("Under review","Repair in progress","Resolved"),1):
+            update=dict(version=str(version),status=status,note="Update "+str(version),urgency="Priority",assignee="Facilities team",due="2027-01-15")
+            result=self.post(self.facilities,path+"/update",photo=(io.BytesIO(example_photo()),"after.jpg"),**update)
+            self.assertEqual(result.status_code,303,result.data)
+        self.assertIn(b"Resolved",reporter.get(path).data)
+        self.assertIn(b"Facilities team",reporter.get(path).data)
+        self.assertIn(b"Light cover is loose",self.facilities.get("/dashboard").data)
+
+    def test_equipment_label_manual_and_inspection(self):
+        pid=self.published()
+        data=dict(campus=1,code="LT-1",name="Test inspection light",location="Reception",purchased="2025-01-12",
+                  expiry="2028-02-15",service="",manual="First authored line.\nSecond authored line.",checklist="Housing labelled\n!Mount secure",plan=pid,x=100,y=200)
+        self.assertEqual(self.post(self.student,"/equipment/new",**data).status_code,403)
+        self.assertEqual(self.post(self.other,"/equipment/new",**data).status_code,403)
+        request=self.post(self.facilities,"/equipment/new",**data)
+        self.assertEqual(request.status_code,303,request.data)
+        asset=request.location
+        self.assertIn(b"First authored line",self.student.get(asset).data)
+        manual=asset+"/manual.pdf"
+        def pdf_text(content):
+            with pymupdf.open(stream=content,filetype="pdf") as d:
+                return " ".join(p.get_text() for p in d)
+        for expected in ("2025-01-12","2028-02-15","Second authored line"):
+            self.assertIn(expected,pdf_text(self.student.get(manual).data))
+        label=self.student.get(asset+"/label.pdf").data
+        self.assertIn("LT-1",pdf_text(label))
+        published=self.student.get("/api/floors/"+pid).json
+        self.assertEqual(published["places"][-1]["assetId"],asset.split("/")[-1])
+        data.update(manual="Revised text for this asset.",version="1")
+        self.assertEqual(self.post(self.facilities,asset+"/edit",**data).status_code,303)
+        self.assertIn("Revised text",pdf_text(self.student.get(manual).data))
+        answers=dict(version="2",result_0="Pass",note_0="",result_1="Fail",note_1="Bracket loose",request_id="same-inspection")
+        report=self.post(self.facilities,asset+"/inspect",photo=(io.BytesIO(example_photo()),"evidence.jpg"),**answers)
+        self.assertEqual(report.status_code,303,report.data)
+        self.assertEqual(self.post(self.facilities,asset+"/inspect",**answers).location,report.location)
+        self.assertIn(b"Fail",self.facilities.get(report.location).data)
+        self.assertIn("Bracket loose",pdf_text(self.facilities.get(report.location+"/report.pdf").data))
+        self.assertEqual(self.other.get(report.location+"/report.pdf").status_code,403)
+        self.assertIn(b"Bracket loose",self.facilities.get("/dashboard").data)
+        with closing(sqlite3.connect(self.path)) as con:
+            self.assertEqual(con.execute("SELECT count(*) FROM incidents WHERE source IS NOT NULL").fetchone()[0],1)
+
+    def test_changes_requested_then_resubmitted(self):
+        path=self.submit_plan(self.facilities).location
+        review=path.replace("plans","reviews")
+        self.assertEqual(self.post(self.peer,review,decision="Changes requested",note="Mark the stairs.",version="1").status_code,303)
+        # Platform Admins wait for the resubmission; visitors and other institutions cannot act on the request.
+        self.assertEqual(self.post(self.head,review,decision="Approved",version="2").status_code,409)
+        self.assertEqual(self.post(self.student,review,decision="Pending",version="2").status_code,403)
+        self.assertEqual(self.post(self.other,review,decision="Pending",version="2").status_code,404)
+        raw=self.plan_graph(self.facilities,path)
+        raw.update(places=[dict(id=1,name="Stairs",kind="Landmark",point=dict(x=100,y=200)),
+                           dict(id=2,name="Far corner",kind="Landmark",point=dict(x=1500,y=300))],corridors=[dict(a=1,b=2)])
+        self.assertEqual(self.post(self.facilities,path+"/edit",version="2",graph=json.dumps(raw)).status_code,303)
+        # Page 2 is portrait (960 x 1600), so the marker at x=1500 no longer fits and its corridor goes with it.
+        replaced=self.post(self.facilities,path+"/drawing",version="3",page="2",pdf=(io.BytesIO(example_pdf()),"fixed.pdf"))
+        self.assertEqual(replaced.status_code,303,replaced.data)
+        graph=self.plan_graph(self.facilities,path)
+        self.assertEqual((graph["width"],graph["height"]),(960,1600))
+        self.assertEqual([p["name"] for p in graph["places"]],["Stairs"])
+        self.assertEqual(graph["corridors"],[])
+        self.assertEqual(self.post(self.facilities,review,decision="Pending",note="Stairs marked.",version="4").status_code,303)
+        self.assertEqual(self.post(self.peer,review,decision="Approved",version="5").status_code,303)
+        staff_view=self.facilities.get(path).data
+        for entry in (b"Submitted for approval",b"Changes requested",b"Mark the stairs.",b"Drawing replaced",
+                      b"Resubmitted after corrections",b"Stairs marked.",b"Approved",b"Deputy"):
+            self.assertIn(entry,staff_view)
+        public_view=self.student.get(path).data
+        self.assertIn(b"Resubmitted after corrections",public_view)
+        self.assertNotIn(b"Deputy",public_view)
+
+    def test_equipment_follows_new_floor_version(self):
+        old=self.published()
+        data=dict(campus=1,code="EX-7",name="Corridor extinguisher",location="Corridor",purchased="2025-03-01",expiry="",
+                  service="",manual="Pull the pin.",checklist="Pressure in green",plan=old,x=100,y=200)
+        near=self.post(self.facilities,"/equipment/new",**data).location.split("/")[-1]
+        far=self.post(self.facilities,"/equipment/new",**dict(data,code="EX-8",x=1500,y=900)).location.split("/")[-1]
+        new=self.published(page=2)
+        floor=self.student.get("/api/floors/"+new).json
+        self.assertEqual((floor["building"],floor["level"]),("North Campus · Teaching block","Ground"))
+        pinned=[p.get("assetId") for p in floor["places"]]
+        self.assertIn(near,pinned)
+        self.assertNotIn(far,pinned)
+        with closing(sqlite3.connect(self.path)) as con:
+            self.assertEqual(dict(con.execute("SELECT code,plan FROM equipment").fetchall()),{"EX-7":new,"EX-8":None})
+
+    def test_overdue_repairs_on_dashboard(self):
+        path=self.post(self.student,"/report",campus=1,location="Stair B",description="Handrail loose",urgency="Urgent").location
+        update=dict(version="1",status="Repair in progress",note="Contractor booked",urgency="Urgent",assignee="Estates",due="2026-01-01")
+        self.assertEqual(self.post(self.facilities,path+"/update",**update).status_code,303)
+        def overdue():
+            return self.facilities.get("/dashboard").data.decode().split("<h2>Overdue repairs</h2>")[1].split("<h2>")[0]
+        self.assertIn("Stair B",overdue())
+        self.assertIn("Due 2026-01-01 · Estates",overdue())
+        self.assertEqual(self.post(self.facilities,path+"/update",**dict(update,version="2",status="Resolved",note="Fixed")).status_code,303)
+        self.assertIn("No repairs are past their deadline.",overdue())
+
+    def test_racing_head_initialization(self):
+        path=str(Path(self.tmp.name)/"race.sqlite")
+        from campus import database
+        database(path)
+        gate=Barrier(2);created=[]
+        def create():
+            gate.wait()
+            try: initialize_head(path,"Owner","Campus");created.append(True)
+            except ValueError: created.append(False)
+        workers=[Thread(target=create),Thread(target=create)]
+        for worker in workers: worker.start()
+        for worker in workers: worker.join()
+        self.assertEqual(sorted(created),[False,True])
+
+
+if __name__=="__main__":
+    unittest.main()

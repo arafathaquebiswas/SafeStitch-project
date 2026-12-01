@@ -22,6 +22,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "SafeStitch"
 include(":app")
+include(":navigator")
 
 runCatching {
     val previewScript = file("scripts/preview-server.mjs")
