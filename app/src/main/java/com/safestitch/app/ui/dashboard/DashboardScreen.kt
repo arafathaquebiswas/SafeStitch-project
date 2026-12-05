@@ -1,9 +1,7 @@
 package com.safestitch.app.ui.dashboard
 
 import com.safestitch.app.util.ImageUtils
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
@@ -90,7 +88,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.safestitch.app.AppContainer
 import com.safestitch.app.R
-import com.safestitch.app.audio.AudioTranscriptionService
 import com.safestitch.app.data.CatalogRepository
 import com.safestitch.app.data.InspectionRepository
 import com.safestitch.app.data.db.CheckpointEntity
@@ -291,7 +288,6 @@ fun DashboardScreen(
     onOpenChecklistInspection: (inspectionId: Long, completed: Boolean) -> Unit = { _, _ -> },
     onOpenCapturedInspectionDetail: (capturedId: Long) -> Unit = {},
     onNavigateToEquipmentHistory: (equipmentCode: String) -> Unit = {},
-    onOpenChat: () -> Unit = {},
     onRegisterEquipment: (code: String) -> Unit = {},
     onReportHazard: (checkpointCode: String) -> Unit = {},
     onOpenHazards: () -> Unit = {},
@@ -320,10 +316,6 @@ fun DashboardScreen(
     var torchOn by remember { mutableStateOf(false) }
     var capturing by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
-    val transcribeService = remember { AudioTranscriptionService() }
-    var isRecordingVoiceNote by remember { mutableStateOf(false) }
-    var isTranscribingVoiceNote by remember { mutableStateOf(false) }
-    var voiceTranscriptText by rememberSaveable { mutableStateOf("") }
 
     val imageCapture = remember {
         ImageCapture.Builder()
@@ -379,16 +371,6 @@ fun DashboardScreen(
                 uri = uri,
                 onInvalid = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
             )
-        }
-    }
-
-    // Android 6+ asks for the microphone at run time; without it the recorder only captures silence.
-    val askMicPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            transcribeService.startMicrophoneRecording()
-            isRecordingVoiceNote = true
-        } else {
-            scope.launch { snackbar.showSnackbar("Allow the microphone to record a voice note (Settings › Apps › SafeStitch › Permissions).") }
         }
     }
 
@@ -461,12 +443,6 @@ fun DashboardScreen(
                                     modifier = Modifier.testTag("menu-admin"),
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text("Safety Assistant Chat") },
-                                leadingIcon = { Icon(painterResource(R.drawable.ic_assignment), null) },
-                                onClick = { menuOpen = false; onOpenChat() },
-                                modifier = Modifier.testTag("menu-chat"),
-                            )
                             DropdownMenuItem(
                                 text = { Text("Settings") },
                                 leadingIcon = { Icon(painterResource(R.drawable.ic_settings), null) },
@@ -891,86 +867,6 @@ fun DashboardScreen(
                             }
                         }
                     }
-                    OutlinedButton(
-                        onClick = onOpenChat,
-                        modifier = Modifier.fillMaxWidth().testTag("dash-open-chat"),
-                    ) {
-                        Icon(painterResource(R.drawable.ic_assignment), null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Safety Assistant Chat (Multi-Turn Advisor)")
-                    }
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("dash-voice-transcribe-card"),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Voice Note Transcription",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        text = "Record microphone audio & transcribe via ${AudioTranscriptionService.MODEL_TRANSCRIBE}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Button(
-                                    enabled = !isTranscribingVoiceNote,
-                                    onClick = {
-                                        if (!isRecordingVoiceNote) {
-                                            if (hasMicPermission(context)) {
-                                                transcribeService.startMicrophoneRecording()
-                                                isRecordingVoiceNote = true
-                                            } else {
-                                                askMicPermission.launch(Manifest.permission.RECORD_AUDIO)
-                                            }
-                                        } else {
-                                            isRecordingVoiceNote = false
-                                            isTranscribingVoiceNote = true
-                                            scope.launch {
-                                                val result = transcribeService.stopAndTranscribe(
-                                                    contextHint = checkpoints.firstOrNull()?.code.orEmpty(),
-                                                )
-                                                isTranscribingVoiceNote = false
-                                                voiceTranscriptText = result.text
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.testTag("dash-mic-record-btn"),
-                                ) {
-                                    Text(
-                                        when {
-                                            isRecordingVoiceNote -> "Stop & Transcribe"
-                                            isTranscribingVoiceNote -> "Transcribing…"
-                                            else -> "Record Mic"
-                                        },
-                                    )
-                                }
-                            }
-                            if (voiceTranscriptText.isNotBlank()) {
-                                OutlinedTextField(
-                                    value = voiceTranscriptText,
-                                    onValueChange = { voiceTranscriptText = it },
-                                    label = { Text("Transcribed Audio (${AudioTranscriptionService.MODEL_TRANSCRIBE})") },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("dash-transcribe-result"),
-                                )
-                            }
-                        }
-                    }
                 }
             }
             summaryMetrics?.let { summary ->
@@ -1094,9 +990,6 @@ private fun KpiCard(kpi: Kpi, modifier: Modifier) {
     }
     if (kpi.onClick != null) Card(onClick = kpi.onClick, modifier = modifier) { content() } else Card(modifier) { content() }
 }
-
-private fun hasMicPermission(context: Context): Boolean =
-    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
 /**
  * What to do with a scanned code. Registered equipment: start (or resume) its inspection when the person's role

@@ -1,6 +1,6 @@
 package com.safestitch.app.data.db
 
-import androidx.sqlite.db.SupportSQLiteDatabase
+import android.database.sqlite.SQLiteDatabase
 import java.util.Locale
 
 data class SqlTableStat(
@@ -28,10 +28,31 @@ data class SqlQueryResult(
 }
 
 /**
- * Inspects the on-device SQLite / Room database ([SafeStitchDatabase]), providing live table statistics,
- * column schemas, read-only SQL query execution, and portable SQL dump generation.
+ * Inspects the on-device SQLite / Room database ([SafeStitchDatabase]): live table statistics, column
+ * schemas and read-only SQL queries.
+ *
+ * Read-only is enforced by SQLite itself, not by the text check alone: every query runs on a separate
+ * connection opened with [SQLiteDatabase.OPEN_READONLY] and `PRAGMA query_only = 1`, so any statement that
+ * would change the file fails inside SQLite. [isReadOnlySql] is an extra first check that gives a clear
+ * message and also refuses statements that a read-only connection would still run (such as `VACUUM INTO`,
+ * which writes a copy of the database to another file).
  */
 object SqlDatabaseInspector {
+
+    /**
+     * Opens the database file at [path] on a new connection that cannot write, runs [block] on it and
+     * closes it. The app's own Room connection is not used, so nothing typed here can change the data.
+     */
+    fun <T> readOnly(path: String, block: (SQLiteDatabase) -> T): T {
+        val db = SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY)
+        try {
+            db.rawQuery("PRAGMA query_only = 1", null).use { it.moveToFirst() }
+            check(db.isReadOnly) { "The inspector connection is not read-only." }
+            return block(db)
+        } finally {
+            db.close()
+        }
+    }
 
     val PRESET_QUERIES: List<SqlPresetQuery> = listOf(
         SqlPresetQuery(
@@ -71,10 +92,11 @@ object SqlDatabaseInspector {
     /**
      * Returns all user tables in the SQLite database ordered alphabetically, with live row counts and column names.
      */
-    fun inspectTables(db: SupportSQLiteDatabase): List<SqlTableStat> {
+    fun inspectTables(db: SQLiteDatabase): List<SqlTableStat> {
         val tableEntries = mutableListOf<Pair<String, String>>()
-        db.query(
+        db.rawQuery(
             "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name COLLATE NOCASE",
+            null,
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val name = cursor.getString(0).orEmpty()
@@ -87,11 +109,11 @@ object SqlDatabaseInspector {
 
         return tableEntries.map { (tableName, createSql) ->
             val safeIdent = quoteIdentifier(tableName)
-            val count = db.query("SELECT COUNT(*) FROM $safeIdent").use { cursor ->
+            val count = db.rawQuery("SELECT COUNT(*) FROM $safeIdent", null).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getLong(0) else 0L
             }
             val columns = mutableListOf<String>()
-            db.query("PRAGMA table_info($safeIdent)").use { cursor ->
+            db.rawQuery("PRAGMA table_info($safeIdent)", null).use { cursor ->
                 val nameIdx = cursor.getColumnIndex("name")
                 val typeIdx = cursor.getColumnIndex("type")
                 while (cursor.moveToNext()) {
@@ -112,10 +134,11 @@ object SqlDatabaseInspector {
     }
 
     /**
-     * Executes a read-only SQL query (`SELECT` or `PRAGMA`) against [db] and returns up to [maxRows] rows.
+     * Executes a read-only SQL query (`SELECT`, `WITH`, `EXPLAIN` or an allowed `PRAGMA`) against [db] and
+     * returns up to [maxRows] rows. [db] must come from [readOnly].
      */
     fun executeReadOnlyQuery(
-        db: SupportSQLiteDatabase,
+        db: SQLiteDatabase,
         rawSql: String,
         maxRows: Int = 100,
     ): SqlQueryResult {
@@ -137,12 +160,22 @@ object SqlDatabaseInspector {
                 columns = emptyList(),
                 rows = emptyList(),
                 executionTimeMs = 0L,
-                error = "Only read-only SELECT or PRAGMA queries are allowed in the SQL inspector.",
+                error = "Only one read-only SELECT, WITH … SELECT, EXPLAIN or listed PRAGMA query is allowed. " +
+                    "The inspector cannot change the database.",
+            )
+        }
+        if (!db.isReadOnly) {
+            return SqlQueryResult(
+                sql = trimmed,
+                columns = emptyList(),
+                rows = emptyList(),
+                executionTimeMs = 0L,
+                error = "The inspector only runs queries on a read-only connection.",
             )
         }
 
         return try {
-            db.query(trimmed).use { cursor ->
+            db.rawQuery(trimmed, null).use { cursor ->
                 val cols = cursor.columnNames?.toList().orEmpty()
                 val rows = mutableListOf<List<String>>()
                 while (cursor.moveToNext() && rows.size < maxRows) {
@@ -178,22 +211,37 @@ object SqlDatabaseInspector {
         }
     }
 
+    // Words that only appear in statements that change a database, matched as whole words in any case.
+    // (REPLACE is left out so the read-only replace() function works; REPLACE INTO does not start with SELECT.)
+    private val WRITE_WORDS = Regex(
+        "\\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|UPSERT|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX|ANALYZE|SAVEPOINT|RELEASE|BEGIN|COMMIT|ROLLBACK)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    // PRAGMA forms that only report: a name alone, or a name with one table or index name. Never "=".
+    private val PRAGMA_FORM = Regex("^PRAGMA\\s+([A-Za-z_]+)\\s*(?:\\(\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*\\))?$", RegexOption.IGNORE_CASE)
+    private val REPORTING_PRAGMAS = setOf(
+        "user_version", "schema_version", "journal_mode", "page_count", "page_size", "freelist_count", "encoding",
+        "foreign_keys", "database_list", "table_list", "compile_options", "integrity_check", "quick_check", "foreign_key_check",
+    )
+    private val TABLE_PRAGMAS = setOf("table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list")
+
     /**
-     * Checks whether a SQL statement is a single read-only `SELECT`, `WITH ... SELECT`, or `PRAGMA` query.
+     * Checks whether [sql] is a single read-only `SELECT`, `WITH … SELECT`, `EXPLAIN` or reporting `PRAGMA`.
+     * This is a first check only; [readOnly] is what makes writes impossible.
      */
     fun isReadOnlySql(sql: String): Boolean {
         val cleaned = sql.trim().trimEnd(';').trim()
         if (cleaned.isEmpty() || cleaned.contains(';')) return false
         val upper = cleaned.uppercase(Locale.ROOT)
-        val startsWithAllowed = upper.startsWith("SELECT ") ||
-            upper.startsWith("WITH ") ||
-            upper.startsWith("PRAGMA ") ||
-            upper.startsWith("EXPLAIN ")
-        if (!startsWithAllowed) return false
-        val forbiddenTokens = listOf(
-            "INSERT ", "UPDATE ", "DELETE ", "DROP ", "ALTER ", "CREATE ", "REPLACE ", "TRUNCATE ", "ATTACH ", "DETACH ",
-        )
-        return forbiddenTokens.none { token -> upper.contains(token) }
+        if (upper.startsWith("PRAGMA")) {
+            val match = PRAGMA_FORM.matchEntire(cleaned) ?: return false
+            val name = match.groupValues[1].lowercase(Locale.ROOT)
+            val argument = match.groupValues[2]
+            return if (argument.isEmpty()) name in REPORTING_PRAGMAS else name in TABLE_PRAGMAS
+        }
+        if (!Regex("^(SELECT|WITH|EXPLAIN)\\b").containsMatchIn(upper)) return false
+        return !WRITE_WORDS.containsMatchIn(cleaned)
     }
 
     private fun quoteIdentifier(ident: String): String =

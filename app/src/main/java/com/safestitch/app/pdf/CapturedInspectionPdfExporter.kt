@@ -3,11 +3,6 @@ package com.safestitch.app.pdf
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
-import android.graphics.Typeface
 import com.safestitch.app.data.db.Inspection
 import com.safestitch.app.util.ImageUtils
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
@@ -26,78 +21,93 @@ import java.util.Calendar
 import java.util.Locale
 
 /**
- * Structured equipment and site context embedded into a captured inspection's branded PDFBox report
- * and displayed on the Inspection Details screen.
+ * How a captured photo was connected to registered equipment. Only exact matches that can be explained to the
+ * reader count; a photo is never attached to equipment because of a file name, a guess or "the last one used".
+ */
+enum class EquipmentLink(val label: String, val shortLabel: String) {
+    SELECTED("Chosen by a person on the Inspection Details screen", "Selected"),
+    SAME_PHOTO("The same photo file is evidence in an equipment inspection", "Same photo"),
+    CODE_TAG("The record is tagged with the equipment's exact code", "Code tag"),
+    NOT_LINKED("Not linked to registered equipment", "Not linked"),
+}
+
+/**
+ * Equipment and site context of a captured photo, shown on the Inspection Details screen and printed in its PDF.
+ * Every value comes from the database; when something is not recorded the text says so.
  */
 data class CapturedEquipmentDetails(
     val equipmentName: String,
     val equipmentCode: String,
     val equipmentCategory: String,
     val locationPath: String,
-    val inspectorName: String,
+    /** Inspector of the equipment inspection this photo belongs to ([EquipmentLink.SAME_PHOTO]); otherwise null. */
+    val inspectorName: String?,
     val checkpointId: Long? = null,
-    val autoLinked: Boolean = true,
+    val link: EquipmentLink = EquipmentLink.NOT_LINKED,
 ) {
+    val isLinked: Boolean get() = link != EquipmentLink.NOT_LINKED
+
     companion object {
-        fun fromInspectionFallback(
-            inspection: Inspection,
-            inspectorFallback: String? = null,
-        ): CapturedEquipmentDetails {
-            val lowerPath = inspection.imagePath.lowercase(Locale.ROOT)
-            val inspector = inspectorFallback?.takeIf { it.isNotBlank() } ?: "Field Safety Inspector"
-            return when {
-                lowerPath.contains("fe12") || lowerPath.contains("fire") -> CapturedEquipmentDetails(
-                    equipmentName = "CO2 Extinguisher — Lobby North",
-                    equipmentCode = "FE-12",
-                    equipmentCategory = "Fire safety",
-                    locationPath = "Main Factory > Building A > Ground Floor > North Lobby",
-                    inspectorName = inspector,
-                    autoLinked = true,
-                )
-                lowerPath.contains("ep04") || lowerPath.contains("electrical") -> CapturedEquipmentDetails(
-                    equipmentName = "Main Distribution Panel EP-04",
-                    equipmentCode = "EP-04",
-                    equipmentCategory = "Electrical safety",
-                    locationPath = "Main Factory > Building A > Floor 1 > Electrical Room",
-                    inspectorName = inspector,
-                    autoLinked = true,
-                )
-                lowerPath.contains("mg09") || lowerPath.contains("guard") || lowerPath.contains("sewing") -> CapturedEquipmentDetails(
-                    equipmentName = "Sewing Line 4 Needle Guard",
-                    equipmentCode = "MG-09",
-                    equipmentCategory = "General / machine safety",
-                    locationPath = "Main Factory > Building B > Floor 2 > Stitching Line 4",
-                    inspectorName = inspector,
-                    autoLinked = true,
-                )
-                else -> CapturedEquipmentDetails(
-                    equipmentName = "Factory Floor Safety Checkpoint",
-                    equipmentCode = "SS-CAP-${inspection.id.coerceAtLeast(1L)}",
-                    equipmentCategory = "General safety",
-                    locationPath = "Main Factory > Production Floor > Offline Capture Station",
-                    inspectorName = inspector,
-                    autoLinked = true,
-                )
-            }
+        const val NOT_LINKED = "Not linked"
+        const val NOT_RECORDED = "Not recorded"
+
+        /** No equipment is known for the photo. Nothing is filled in on its behalf. */
+        fun notLinked() = CapturedEquipmentDetails(
+            equipmentName = EquipmentLink.NOT_LINKED.label,
+            equipmentCode = NOT_LINKED,
+            equipmentCategory = NOT_RECORDED,
+            locationPath = NOT_RECORDED,
+            inspectorName = null,
+            checkpointId = null,
+            link = EquipmentLink.NOT_LINKED,
+        )
+    }
+}
+
+/** Whether the photo file of a captured record can be used as evidence. */
+enum class PhotoEvidence {
+    /** The file exists and decodes as an image. */
+    PRESENT,
+
+    /** No file (or an empty one) at the recorded path. */
+    MISSING,
+
+    /** A file exists but is not a readable image. */
+    UNREADABLE,
+    ;
+
+    companion object {
+        fun of(file: File): PhotoEvidence {
+            if (!file.isFile || file.length() <= 0L) return MISSING
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            return if (bounds.outWidth > 0 && bounds.outHeight > 0) PRESENT else UNREADABLE
         }
     }
 }
 
 /**
- * Exports a camera-captured [Inspection] entity—including its embedded high-resolution image,
- * formatted inspection timestamp, equipment details, file metadata, and status tags—into a branded
- * A4 PDF file using Apache PDFBox (`pdfbox-android`).
+ * Exports a camera-captured [Inspection] record into an A4 PDF with PDFBox (`pdfbox-android`): its photo, capture
+ * time, status tags and, when it is linked, the equipment it shows.
+ *
+ * The PDF only contains genuine evidence. When the photo file is missing or unreadable, the page says so in a
+ * red warning box and embeds no picture; nothing is drawn in its place.
  */
 class CapturedInspectionPdfExporter(
     private val appVersion: String = "1.0.0",
 ) {
     private val dateFormatter = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm:ss", Locale.ENGLISH)
 
+    /**
+     * Writes the PDF to [outputFile] and returns it. [exportedBy] is the signed-in person making the report; it is
+     * printed as such, never as the person who took the photo (captured records do not store that).
+     */
     fun write(
         inspection: Inspection,
         outputFile: File,
         context: Context? = null,
-        equipmentDetails: CapturedEquipmentDetails = CapturedEquipmentDetails.fromInspectionFallback(inspection),
+        equipmentDetails: CapturedEquipmentDetails = CapturedEquipmentDetails.notLinked(),
+        exportedBy: String? = null,
     ): File {
         if (context != null && !PDFBoxResourceLoader.isReady()) {
             PDFBoxResourceLoader.init(context.applicationContext)
@@ -105,46 +115,56 @@ class CapturedInspectionPdfExporter(
         outputFile.parentFile?.mkdirs()
 
         val file = File(inspection.imagePath)
-        val existsOnDisk = file.isFile && file.length() > 0L
-        var origWidth = 1920
-        var origHeight = 1080
-        val bitmapToEmbed: Bitmap = if (existsOnDisk) {
+        var evidence = PhotoEvidence.of(file)
+        var origWidth = 0
+        var origHeight = 0
+        var photo: Bitmap? = null
+        if (evidence == PhotoEvidence.PRESENT) {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
-            val decoded = ImageUtils.decodeSampled(file, MAX_EMBED_DIMENSION_PX)
-            if (decoded != null) {
-                origWidth = bounds.outWidth.takeIf { it > 0 } ?: decoded.width
-                origHeight = bounds.outHeight.takeIf { it > 0 } ?: decoded.height
-                decoded
+            photo = ImageUtils.decodeSampled(file, MAX_EMBED_DIMENSION_PX)
+            if (photo == null) {
+                evidence = PhotoEvidence.UNREADABLE
             } else {
-                createSampleInspectionBitmap(inspection, equipmentDetails)
+                origWidth = bounds.outWidth.takeIf { it > 0 } ?: photo.width
+                origHeight = bounds.outHeight.takeIf { it > 0 } ?: photo.height
             }
-        } else {
-            createSampleInspectionBitmap(inspection, equipmentDetails)
         }
 
         val tags = inspection.normalizedTags.ifEmpty { listOf(Inspection.TAG_NEEDS_REVIEW) }
         val formattedDate = formatTimestamp(inspection.timestamp)
         val exportedDate = formatTimestamp(System.currentTimeMillis())
-        val sizeDescription = if (existsOnDisk) {
-            String.format(Locale.US, "%.1f KB (%d bytes)", file.length() / 1024.0, file.length())
+        val fileName = file.name.ifBlank { inspection.imagePath }
+        val imageDescription = when (evidence) {
+            PhotoEvidence.PRESENT -> String.format(
+                Locale.US,
+                "%s  |  %d x %d px  |  %.1f KB (%d bytes)",
+                fileName, origWidth, origHeight, file.length() / 1024.0, file.length(),
+            )
+            PhotoEvidence.MISSING -> "$fileName  |  FILE MISSING on this device"
+            PhotoEvidence.UNREADABLE -> "$fileName  |  FILE UNREADABLE (${file.length()} bytes, not an image)"
+        }
+        val equipmentLabel = if (equipmentDetails.isLinked) {
+            "${equipmentDetails.equipmentCode} (${ellipsizeMiddle(equipmentDetails.equipmentName, 34)})"
         } else {
-            "Seeded sample inspection photo (embedded)"
+            "not linked"
         }
 
         try {
             PDDocument().use { document ->
                 document.documentInformation = PDDocumentInformation().apply {
                     title = safePdfText("SafeStitch Inspection Details #C${inspection.id}")
-                    author = safePdfText(equipmentDetails.inspectorName.ifBlank { "SafeStitch Safety & Equipment Inspection" })
+                    author = safePdfText(exportedBy?.takeIf { it.isNotBlank() } ?: "SafeStitch")
                     subject = safePdfText(
-                        "Captured Inspection #C${inspection.id} | Equipment: ${equipmentDetails.equipmentCode} (${equipmentDetails.equipmentName}) | Tags: ${tags.joinToString(", ")}",
+                        "Captured Inspection #C${inspection.id} | Equipment: $equipmentLabel | Tags: ${tags.joinToString(", ")}" +
+                            (if (evidence != PhotoEvidence.PRESENT) " | ${evidenceHeadline(evidence)}" else ""),
                     )
                     keywords = safePdfText(
-                        (tags + listOf(equipmentDetails.equipmentCode, equipmentDetails.equipmentName, equipmentDetails.equipmentCategory))
-                            .filter { it.isNotBlank() }
-                            .distinct()
-                            .joinToString(", "),
+                        (tags + listOfNotNull(
+                            equipmentDetails.equipmentCode.takeIf { equipmentDetails.isLinked },
+                            equipmentDetails.equipmentName.takeIf { equipmentDetails.isLinked },
+                            evidenceHeadline(evidence).takeIf { evidence != PhotoEvidence.PRESENT },
+                        )).filter { it.isNotBlank() }.distinct().joinToString(", "),
                     )
                     creator = safePdfText("SafeStitch v$appVersion (PDFBox-Android)")
                     creationDate = Calendar.getInstance().apply { timeInMillis = System.currentTimeMillis() }
@@ -158,7 +178,7 @@ class CapturedInspectionPdfExporter(
                 val margin = 36f
                 val contentWidth = pageWidth - margin * 2f
 
-                val pdImage = JPEGFactory.createFromImage(document, bitmapToEmbed, 0.92f)
+                val pdImage = photo?.let { JPEGFactory.createFromImage(document, it, 0.92f) }
 
                 PDPageContentStream(document, page).use { cs ->
                     // 1. Branded header banner
@@ -168,43 +188,13 @@ class CapturedInspectionPdfExporter(
                     cs.addRect(margin, bannerBottom, contentWidth, bannerHeight)
                     cs.fill()
 
-                    cs.beginText()
-                    cs.setFillRgb(255, 255, 255)
-                    cs.setFont(PDType1Font.HELVETICA_BOLD, 14.5f)
-                    cs.newLineAtOffset(margin + 14f, bannerBottom + 40f)
-                    cs.showText("SAFESTITCH  |  CAPTURED INSPECTION REPORT")
-                    cs.endText()
-
-                    cs.beginText()
-                    cs.setFillRgb(204, 232, 228)
-                    cs.setFont(PDType1Font.HELVETICA, 9f)
-                    cs.newLineAtOffset(margin + 14f, bannerBottom + 23f)
-                    cs.showText(
-                        safePdfText(
-                            "Record #C${inspection.id}   |   Equipment: ${equipmentDetails.equipmentCode} (${ellipsizeMiddle(equipmentDetails.equipmentName, 34)})",
-                        ),
-                    )
-                    cs.endText()
-
-                    cs.beginText()
-                    cs.setFillRgb(204, 232, 228)
-                    cs.setFont(PDType1Font.HELVETICA, 8.5f)
-                    cs.newLineAtOffset(margin + 14f, bannerBottom + 9f)
-                    cs.showText(
-                        safePdfText(
-                            "Captured: $formattedDate   |   Inspector: ${equipmentDetails.inspectorName}   |   SafeStitch v$appVersion",
-                        ),
-                    )
-                    cs.endText()
+                    cs.text(PDType1Font.HELVETICA_BOLD, 14.5f, margin + 14f, bannerBottom + 40f, 255, 255, 255, "SAFESTITCH  |  CAPTURED INSPECTION REPORT")
+                    cs.text(PDType1Font.HELVETICA, 9f, margin + 14f, bannerBottom + 23f, 204, 232, 228, "Record #C${inspection.id}   |   Equipment: $equipmentLabel")
+                    cs.text(PDType1Font.HELVETICA, 8.5f, margin + 14f, bannerBottom + 9f, 204, 232, 228, "Captured: $formattedDate   |   SafeStitch v$appVersion")
 
                     // 2. Status Tags Bar
                     var cursorY = bannerBottom - 22f
-                    cs.beginText()
-                    cs.setFillRgb(11, 110, 105)
-                    cs.setFont(PDType1Font.HELVETICA_BOLD, 9.5f)
-                    cs.newLineAtOffset(margin, cursorY)
-                    cs.showText("STATUS TAGS:")
-                    cs.endText()
+                    cs.text(PDType1Font.HELVETICA_BOLD, 9.5f, margin, cursorY, 11, 110, 105, "STATUS TAGS:")
 
                     var badgeX = margin + 84f
                     tags.forEach { tag ->
@@ -216,25 +206,21 @@ class CapturedInspectionPdfExporter(
                         cs.setFillRgb(rgb[0], rgb[1], rgb[2])
                         cs.addRect(badgeX, cursorY - 3.5f, badgeW, badgeH)
                         cs.fill()
-
-                        cs.beginText()
-                        cs.setFillRgb(255, 255, 255)
-                        cs.setFont(PDType1Font.HELVETICA_BOLD, 8.5f)
-                        cs.newLineAtOffset(badgeX + 7f, cursorY + 1.5f)
-                        cs.showText(label)
-                        cs.endText()
-
+                        cs.text(PDType1Font.HELVETICA_BOLD, 8.5f, badgeX + 7f, cursorY + 1.5f, 255, 255, 255, label)
                         badgeX += badgeW + 6f
+                    }
+
+                    if (evidence != PhotoEvidence.PRESENT) {
+                        cursorY -= 18f
+                        cs.text(
+                            PDType1Font.HELVETICA_BOLD, 9f, margin, cursorY, 179, 38, 30,
+                            "WARNING: ${evidenceHeadline(evidence)}. This report contains no photo of this record.",
+                        )
                     }
 
                     // 3. Equipment & Site Context Section
                     cursorY -= 21f
-                    cs.beginText()
-                    cs.setFillRgb(11, 110, 105)
-                    cs.setFont(PDType1Font.HELVETICA_BOLD, 10.5f)
-                    cs.newLineAtOffset(margin, cursorY)
-                    cs.showText("EQUIPMENT & INSPECTION DETAILS")
-                    cs.endText()
+                    cs.text(PDType1Font.HELVETICA_BOLD, 10.5f, margin, cursorY, 11, 110, 105, "EQUIPMENT & INSPECTION DETAILS")
 
                     cursorY -= 6f
                     val equipmentRows = listOf(
@@ -242,77 +228,58 @@ class CapturedInspectionPdfExporter(
                         "Equipment Code (QR)" to equipmentDetails.equipmentCode,
                         "Equipment Category" to equipmentDetails.equipmentCategory,
                         "Factory Location" to ellipsizeMiddle(equipmentDetails.locationPath, 76),
-                        "Inspector" to equipmentDetails.inspectorName,
+                        "How it was linked" to equipmentDetails.link.label,
+                        "Inspector" to (equipmentDetails.inspectorName?.takeIf { it.isNotBlank() } ?: "Not recorded for this photo"),
+                        "Report exported by" to (exportedBy?.takeIf { it.isNotBlank() } ?: CapturedEquipmentDetails.NOT_RECORDED),
                     )
                     val rowHeight = 18.5f
-                    drawKeyValueTable(
-                        cs = cs,
-                        margin = margin,
-                        contentWidth = contentWidth,
-                        startTopY = cursorY,
-                        rowHeight = rowHeight,
-                        rows = equipmentRows,
-                    )
-
+                    drawKeyValueTable(cs, margin, contentWidth, cursorY, rowHeight, equipmentRows)
                     cursorY -= equipmentRows.size * rowHeight + 16f
 
                     // 4. Capture & File Metadata Section
-                    cs.beginText()
-                    cs.setFillRgb(11, 110, 105)
-                    cs.setFont(PDType1Font.HELVETICA_BOLD, 10.5f)
-                    cs.newLineAtOffset(margin, cursorY)
-                    cs.showText("CAPTURE & HIGH-RESOLUTION IMAGE METADATA")
-                    cs.endText()
+                    cs.text(PDType1Font.HELVETICA_BOLD, 10.5f, margin, cursorY, 11, 110, 105, "CAPTURE & IMAGE FILE")
 
                     cursorY -= 6f
                     val captureRows = listOf(
                         "Inspection Record ID" to "C-${inspection.id} (Room table: captured_inspections)",
                         "Inspection Timestamp" to "$formattedDate (epoch ${inspection.timestamp} ms)",
                         "Status Tags" to tags.joinToString(", ") { it.replace('_', ' ') },
-                        "Image File & Size" to "${file.name.ifBlank { inspection.imagePath }}  |  $origWidth x $origHeight px  |  $sizeDescription",
+                        "Image File" to imageDescription,
                         "Local Storage Path" to ellipsizeMiddle(inspection.imagePath, 76),
                     )
-                    drawKeyValueTable(
-                        cs = cs,
-                        margin = margin,
-                        contentWidth = contentWidth,
-                        startTopY = cursorY,
-                        rowHeight = rowHeight,
-                        rows = captureRows,
-                    )
-
+                    drawKeyValueTable(cs, margin, contentWidth, cursorY, rowHeight, captureRows)
                     cursorY -= captureRows.size * rowHeight + 18f
 
-                    // 5. Embedded High-Resolution Image Section
-                    cs.beginText()
-                    cs.setFillRgb(11, 110, 105)
-                    cs.setFont(PDType1Font.HELVETICA_BOLD, 10.5f)
-                    cs.newLineAtOffset(margin, cursorY)
-                    cs.showText("CAPTURED HIGH-RESOLUTION IMAGE")
-                    cs.endText()
+                    // 5. The photo, or a warning that there is none
+                    cs.text(
+                        PDType1Font.HELVETICA_BOLD, 10.5f, margin, cursorY, 11, 110, 105,
+                        if (pdImage != null) "CAPTURED PHOTO" else "CAPTURED PHOTO - NOT AVAILABLE",
+                    )
 
                     val footerTop = margin + 24f
                     val imageBoxTop = cursorY - 7f
                     val imageBoxBottom = footerTop + 10f
-                    val imageBoxHeight = (imageBoxTop - imageBoxBottom).coerceAtLeast(160f)
+                    val imageBoxHeight = (imageBoxTop - imageBoxBottom).coerceAtLeast(120f)
 
-                    // Outer dark frame for the inspection photo
-                    cs.setFillRgb(15, 23, 22)
-                    cs.addRect(margin, imageBoxBottom, contentWidth, imageBoxHeight)
-                    cs.fill()
+                    if (pdImage != null) {
+                        cs.setFillRgb(15, 23, 22)
+                        cs.addRect(margin, imageBoxBottom, contentWidth, imageBoxHeight)
+                        cs.fill()
 
-                    val pad = 10f
-                    val availW = contentWidth - pad * 2f
-                    val availH = imageBoxHeight - pad * 2f
-                    val imgW = pdImage.width.toFloat().coerceAtLeast(1f)
-                    val imgH = pdImage.height.toFloat().coerceAtLeast(1f)
-                    val scale = minOf(availW / imgW, availH / imgH)
-                    val drawW = imgW * scale
-                    val drawH = imgH * scale
-                    val drawX = margin + (contentWidth - drawW) / 2f
-                    val drawY = imageBoxBottom + (imageBoxHeight - drawH) / 2f
-
-                    cs.drawImage(pdImage, drawX, drawY, drawW, drawH)
+                        val pad = 10f
+                        val availW = contentWidth - pad * 2f
+                        val availH = imageBoxHeight - pad * 2f
+                        val imgW = pdImage.width.toFloat().coerceAtLeast(1f)
+                        val imgH = pdImage.height.toFloat().coerceAtLeast(1f)
+                        val scale = minOf(availW / imgW, availH / imgH)
+                        val drawW = imgW * scale
+                        val drawH = imgH * scale
+                        val drawX = margin + (contentWidth - drawW) / 2f
+                        val drawY = imageBoxBottom + (imageBoxHeight - drawH) / 2f
+                        cs.drawImage(pdImage, drawX, drawY, drawW, drawH)
+                    } else {
+                        drawMissingEvidenceBox(cs, margin, imageBoxBottom, contentWidth, imageBoxHeight, evidence, inspection.imagePath)
+                    }
 
                     // 6. Footer
                     cs.setStrokeRgb(214, 222, 220)
@@ -321,25 +288,61 @@ class CapturedInspectionPdfExporter(
                     cs.lineTo(pageWidth - margin, footerTop)
                     cs.stroke()
 
-                    cs.beginText()
-                    cs.setFillRgb(90, 98, 96)
-                    cs.setFont(PDType1Font.HELVETICA, 8f)
-                    cs.newLineAtOffset(margin, margin + 7f)
-                    cs.showText(
-                        safePdfText(
-                            "SafeStitch v$appVersion  |  Equipment ${equipmentDetails.equipmentCode}  |  Generated offline with PDFBox on $exportedDate  |  Record #C${inspection.id}  |  Page 1 of 1",
-                        ),
+                    cs.text(
+                        PDType1Font.HELVETICA, 8f, margin, margin + 7f, 90, 98, 96,
+                        "SafeStitch v$appVersion  |  Equipment ${equipmentDetails.equipmentCode}  |  Generated offline with PDFBox on $exportedDate  |  Record #C${inspection.id}  |  Page 1 of 1",
                     )
-                    cs.endText()
                 }
 
                 document.save(outputFile)
             }
         } finally {
-            bitmapToEmbed.recycle()
+            photo?.recycle()
         }
 
         return outputFile
+    }
+
+    private fun drawMissingEvidenceBox(
+        cs: PDPageContentStream,
+        left: Float,
+        bottom: Float,
+        width: Float,
+        height: Float,
+        evidence: PhotoEvidence,
+        path: String,
+    ) {
+        cs.setFillRgb(253, 236, 234)
+        cs.addRect(left, bottom, width, height)
+        cs.fill()
+        cs.setStrokeRgb(179, 38, 30)
+        cs.setLineWidth(2f)
+        cs.addRect(left, bottom, width, height)
+        cs.stroke()
+
+        val explanation = when (evidence) {
+            PhotoEvidence.UNREADABLE -> "A file exists at the recorded path, but it is not a readable image."
+            else -> "The photo file for this record was not found on this device when this report was made."
+        }
+        val lines = listOf(
+            explanation,
+            "No picture is shown here and no picture was put in its place.",
+            "Capture the photo again if this record is needed as evidence.",
+            "Recorded path: ${ellipsizeMiddle(path, 80)}",
+        )
+        var y = bottom + height / 2f + 34f
+        cs.text(PDType1Font.HELVETICA_BOLD, 15f, left + 18f, y, 179, 38, 30, evidenceHeadline(evidence))
+        y -= 24f
+        lines.forEach { line ->
+            cs.text(PDType1Font.HELVETICA, 9.5f, left + 18f, y, 60, 20, 18, line)
+            y -= 15f
+        }
+    }
+
+    private fun evidenceHeadline(evidence: PhotoEvidence): String = when (evidence) {
+        PhotoEvidence.PRESENT -> "PHOTO EVIDENCE PRESENT"
+        PhotoEvidence.MISSING -> "PHOTO EVIDENCE MISSING"
+        PhotoEvidence.UNREADABLE -> "PHOTO EVIDENCE UNREADABLE"
     }
 
     private fun drawKeyValueTable(
@@ -365,20 +368,27 @@ class CapturedInspectionPdfExporter(
             cs.addRect(margin, rowBottom, contentWidth, rowHeight)
             cs.stroke()
 
-            cs.beginText()
-            cs.setFillRgb(74, 99, 96)
-            cs.setFont(PDType1Font.HELVETICA_BOLD, 8.5f)
-            cs.newLineAtOffset(margin + 10f, rowBottom + 5.5f)
-            cs.showText(safePdfText(label))
-            cs.endText()
-
-            cs.beginText()
-            cs.setFillRgb(23, 29, 28)
-            cs.setFont(PDType1Font.HELVETICA, 8.5f)
-            cs.newLineAtOffset(margin + 145f, rowBottom + 5.5f)
-            cs.showText(safePdfText(value))
-            cs.endText()
+            cs.text(PDType1Font.HELVETICA_BOLD, 8.5f, margin + 10f, rowBottom + 5.5f, 74, 99, 96, label)
+            cs.text(PDType1Font.HELVETICA, 8.5f, margin + 145f, rowBottom + 5.5f, 23, 29, 28, value)
         }
+    }
+
+    private fun PDPageContentStream.text(
+        font: PDType1Font,
+        size: Float,
+        x: Float,
+        y: Float,
+        r: Int,
+        g: Int,
+        b: Int,
+        value: String,
+    ) {
+        beginText()
+        setFillRgb(r, g, b)
+        setFont(font, size)
+        newLineAtOffset(x, y)
+        showText(safePdfText(value))
+        endText()
     }
 
     private fun PDPageContentStream.setFillRgb(r: Int, g: Int, b: Int) {
@@ -408,90 +418,15 @@ class CapturedInspectionPdfExporter(
     private fun safePdfText(raw: String): String = buildString(raw.length) {
         for (ch in raw) {
             when {
-                ch == '\u203A' || ch == '\u00BB' -> append('>')
-                ch == '\u00B7' || ch == '\u2022' -> append('|')
-                ch == '\u00D7' -> append('x')
-                ch == '\u2013' || ch == '\u2014' -> append('-')
+                ch == '›' || ch == '»' -> append('>')
+                ch == '·' || ch == '•' -> append('|')
+                ch == '×' -> append('x')
+                ch == '–' || ch == '—' -> append('-')
                 ch.code in 32..126 -> append(ch)
                 ch.code in 160..255 -> append(ch)
                 else -> append(' ')
             }
         }
-    }
-
-    private fun createSampleInspectionBitmap(
-        inspection: Inspection,
-        equipmentDetails: CapturedEquipmentDetails,
-    ): Bitmap {
-        val width = 1280
-        val height = 800
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        canvas.drawColor(Color.rgb(16, 32, 30))
-
-        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(28, 255, 255, 255)
-            strokeWidth = 2f
-        }
-        for (i in 1..7) {
-            val x = width * i / 8f
-            canvas.drawLine(x, 0f, x, height.toFloat(), gridPaint)
-        }
-        for (j in 1..4) {
-            val y = height * j / 5f
-            canvas.drawLine(0f, y, width.toFloat(), y, gridPaint)
-        }
-
-        val primaryTag = inspection.normalizedTags.firstOrNull() ?: Inspection.TAG_NEEDS_REVIEW
-        val rgb = badgeColorRgb(primaryTag)
-        val accentColor = Color.rgb(rgb[0], rgb[1], rgb[2])
-
-        val frameRect = RectF(160f, 110f, width - 160f, height - 110f)
-        val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = accentColor
-            style = Paint.Style.STROKE
-            strokeWidth = 6f
-        }
-        canvas.drawRoundRect(frameRect, 28f, 28f, framePaint)
-
-        val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(65, rgb[0], rgb[1], rgb[2])
-            style = Paint.Style.FILL
-        }
-        canvas.drawCircle(width / 2f, height / 2f - 28f, 125f, circlePaint)
-
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 34f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textAlign = Paint.Align.CENTER
-        }
-        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(166, 240, 232)
-            textSize = 23f
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
-            textAlign = Paint.Align.CENTER
-        }
-        val fileName = File(inspection.imagePath).name.ifBlank { inspection.imagePath }
-        canvas.drawText(
-            "${equipmentDetails.equipmentCode} · ${equipmentDetails.equipmentName}",
-            width / 2f,
-            height / 2f - 22f,
-            titlePaint,
-        )
-        canvas.drawText(
-            "$fileName  |  Tags: ${inspection.normalizedTags.joinToString(", ")}",
-            width / 2f,
-            height / 2f + 26f,
-            subPaint,
-        )
-        canvas.drawText(
-            "Captured: ${formatTimestamp(inspection.timestamp)}",
-            width / 2f,
-            height / 2f + 64f,
-            subPaint,
-        )
-        return bitmap
     }
 
     private companion object {

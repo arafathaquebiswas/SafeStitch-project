@@ -1,0 +1,1 @@
+{% extends 'base.html' %}{% block content %}<h1>Blueprint reviews</h1><ul class="records">{% for p in plans %}<li><a href="/plans/{{ p.id }}">{{ p.building }} · {{ p.floor }}</a><span>{{ p.school }} · {{ p.status }}</span></li>{% else %}<li>No review requests yet.</li>{% endfor %}</ul>{% endblock %}

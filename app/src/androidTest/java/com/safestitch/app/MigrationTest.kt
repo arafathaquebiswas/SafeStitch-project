@@ -107,7 +107,7 @@ class MigrationTest {
         assertEquals("R. Ahmed", db.string("SELECT responsibleName FROM corrective_actions"))
         assertEquals(1, db.long("SELECT COUNT(*) FROM action_events"))
         assertEquals("OPEN", db.string("SELECT toStatus FROM action_events"))
-        assertEquals(3, db.long("SELECT COUNT(*) FROM captured_inspections"))
+        assertEquals(0, db.long("SELECT COUNT(*) FROM captured_inspections")) // no invented sample rows
         db.close()
     }
 
@@ -129,7 +129,7 @@ class MigrationTest {
             assertEquals(1, roomDb.correctiveActionDao().observeEvents(row.action.id).first().size)
             // The draft keeps its unanswered/failed items and stays a draft.
             assertEquals(null, roomDb.inspectionDao().get(2)!!.inspection.completedAt)
-            assertEquals(3, roomDb.inspectionDao().observeCapturedInspections().first().size)
+            assertEquals(0, roomDb.inspectionDao().observeCapturedInspections().first().size) // no invented sample rows
         })
     }
 
@@ -193,7 +193,7 @@ class MigrationTest {
         assertEquals("Rina Akter", db.string("SELECT responsibleName FROM corrective_actions WHERE id = 1"))
         // Tables that build did not have now exist (the action got its "created" history entry).
         assertEquals(1, db.long("SELECT COUNT(*) FROM action_events WHERE actionId = 1"))
-        assertEquals(3, db.long("SELECT COUNT(*) FROM captured_inspections"))
+        assertEquals(0, db.long("SELECT COUNT(*) FROM captured_inspections")) // no invented sample rows
         db.close()
     }
 
@@ -207,7 +207,7 @@ class MigrationTest {
         assertEquals("Gauge in red", db.string("SELECT description FROM corrective_actions WHERE id = 1"))
         // action_events already existed in this layout: nothing is invented.
         assertEquals(0, db.long("SELECT COUNT(*) FROM action_events"))
-        assertEquals(3, db.long("SELECT COUNT(*) FROM captured_inspections"))
+        assertEquals(0, db.long("SELECT COUNT(*) FROM captured_inspections")) // no invented sample rows
         db.close()
     }
 
@@ -249,6 +249,24 @@ class MigrationTest {
     }
 
     @Test
+    fun version5LosesOnlyTheThreeOldSampleCapturedRecords() {
+        val seededAt = 1_794_700_800_000L
+        helper.createDatabase(HELPER_DB, 5).apply {
+            execSQL("INSERT INTO checkpoints (id, code, name, area, type, createdAt) VALUES (1, 'FE-101', 'Extinguisher by door', '', 'FIRE_EXTINGUISHER', 1000)")
+            execSQL("INSERT INTO captured_inspections (id, timestamp, imagePath, statusTags) VALUES (1, ${seededAt - 7_200_000}, 'photos/IMG_FE101_gauge_check.jpg', 'PASS')")
+            execSQL("INSERT INTO captured_inspections (id, timestamp, imagePath, statusTags) VALUES (2, ${seededAt - 3_600_000}, 'photos/IMG_EX102_corridor_obstruction.jpg', 'FAIL,FOLLOW_UP')")
+            execSQL("INSERT INTO captured_inspections (id, timestamp, imagePath, statusTags) VALUES (3, ${seededAt - 900_000}, 'photos/IMG_EL204_panel_mat.jpg', 'NEEDS_REVIEW')")
+            execSQL("INSERT INTO captured_inspections (id, timestamp, imagePath, statusTags) VALUES (4, $seededAt, '/data/user/0/com.safestitch.inspection/files/photos/IMG_1794700800000_aa11bb22.jpg', 'PASS')")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate(HELPER_DB, 6, true, *SafeStitchDatabase.MIGRATIONS)
+        assertEquals(1, db.long("SELECT COUNT(*) FROM captured_inspections"))
+        assertEquals(4, db.long("SELECT id FROM captured_inspections"))
+        assertEquals("Extinguisher by door", db.string("SELECT name FROM checkpoints WHERE id = 1"))
+        db.close()
+    }
+
+    @Test
     fun repairedPhoneDatabaseOpensThroughTheAppsRoomDatabase() = runBlocking {
         createLegacyVersion2(ROOM_DB, LEGACY_5DE8D7C2)
         helper.closeWhenFinished(Room.databaseBuilder(context, SafeStitchDatabase::class.java, ROOM_DB)
@@ -257,7 +275,7 @@ class MigrationTest {
                 assertNotNull(details)
                 assertEquals(1, details!!.photos.size)
                 assertEquals(1, details.actions.size)
-                assertEquals(3, roomDb.inspectionDao().observeCapturedInspections().first().size)
+                assertEquals(0, roomDb.inspectionDao().observeCapturedInspections().first().size) // no invented sample rows
             })
     }
 

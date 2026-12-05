@@ -10,10 +10,6 @@ import android.graphics.Paint
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.safestitch.app.audio.AudioTranscriptionService
-import com.safestitch.app.chat.ChatRolePersona
-import com.safestitch.app.chat.FactoryChatContext
-import com.safestitch.app.chat.SafetyChatService
 import com.safestitch.app.data.AuthRepository
 import com.safestitch.app.data.CatalogRepository
 import com.safestitch.app.data.InspectionRepository
@@ -57,11 +53,10 @@ import java.io.File
 import java.io.IOException
 
 /**
- * End-to-End Production Validation Suite covering the 5 critical field validation scenarios:
+ * End-to-End Production Validation Suite covering the critical field validation scenarios:
  * 1. Offline Test: Complete an inspection, capture evidence & after-fix photos, and create/update corrective actions with network disabled.
  * 2. Database Persistence Test: Close and reopen the on-disk SQLite database (`safestitch.db`) and verify all records & files survive restart.
  * 3. Synchronization & Deduplication Test: Reconnect to the sync server and verify pending records & photos upload idempotently without duplication.
- * 4. AI Online & Offline Test: Verify Gemini multi-turn chat (`gemini-4-hydrogen`, `gemini-3.1-flash-lite`) and voice transcription (`gemini-3.5-transcribe`) both online and when completely offline.
  * 5. PDF Export, Save, Share & Open Test: Generate A4 inspection & PDFBox reports, verify structure, save via ContentResolver, and verify FileProvider share/open intents.
  */
 @RunWith(AndroidJUnit4::class)
@@ -347,73 +342,6 @@ class ProductionValidationSuiteTest {
     }
 
     @Test
-    fun Priority4_aiChatAndVoiceTranscriptionWorkBothWithAndWithoutInternet() = runBlocking {
-        // =========================================================================================
-        // TEST 4: AI TEST (Gemini Chat & Voice Transcription Online + Offline)
-        // =========================================================================================
-        val db = SafeStitchDatabase.create(context)
-        try {
-            val photoStorage = PhotoStorage(context)
-            val repo = InspectionRepository(db, photoStorage)
-            val cpId = repo.createCheckpoint(
-                code = "FE-101",
-                name = "CO2 Extinguisher — Main Hall",
-                spot = "Bay 2",
-                type = CheckpointType.FIRE_EXTINGUISHER,
-            )
-            assertTrue(cpId > 0L)
-
-            val factoryContext = FactoryChatContext(
-                checkpoints = repo.getCheckpoints(),
-                inspections = repo.observeInspections().first(),
-                actions = repo.observeActionRows().first(),
-                capturedPhotos = repo.observeCapturedInspections().first(),
-            )
-
-            // 4A. Online Mode: Connect to live local Gemini server (http://127.0.0.1:3000)
-            val onlineChat = SafetyChatService(serverEndpointUrl = "http://127.0.0.1:3000/api/gemini/chat")
-            val initialHistory = listOf(onlineChat.initialGreeting(ChatRolePersona.SAFETY_AUDITOR))
-            val (onlineHistory, onlineReply) = onlineChat.sendMessage(
-                userPrompt = "What should I check on FE-101?",
-                history = initialHistory,
-                persona = ChatRolePersona.SAFETY_AUDITOR,
-                modelId = ChatRolePersona.MODEL_GENERAL,
-                context = factoryContext,
-            )
-            assertEquals("Multi-turn history must include greeting + user message + assistant reply", 3, onlineHistory.size)
-            assertEquals("gemini-4-hydrogen", onlineReply.modelId)
-            assertTrue("Online reply must reference FE-101", onlineReply.text.contains("FE-101"))
-
-            val onlineTranscriber = AudioTranscriptionService(serverEndpointUrl = "http://127.0.0.1:3000/api/gemini/transcribe")
-            val pcm = AudioTranscriptionService.synthesizeTonePcm16(durationMs = 400, sampleRate = 16_000)
-            val wavBytes = AudioTranscriptionService.wrapPcm16MonoAsWav(pcm, sampleRate = 16_000)
-            val onlineTranscript = onlineTranscriber.transcribeAudioBytes(wavBytes, contextHint = "FE-101")
-            assertEquals("gemini-3.5-transcribe", onlineTranscript.model)
-            assertTrue("Online transcript must reference FE-101", onlineTranscript.text.contains("FE-101"))
-
-            // 4B. Offline Mode (Wi-Fi and mobile data disabled -> unreachable endpoint)
-            val offlineChat = SafetyChatService(serverEndpointUrl = "http://127.0.0.1:9/offline-unreachable")
-            val (offlineHistory, offlineReply) = offlineChat.sendMessage(
-                userPrompt = "What should I check on FE-101?",
-                history = initialHistory,
-                persona = ChatRolePersona.MAINTENANCE_ADVISOR,
-                modelId = ChatRolePersona.MODEL_FAST,
-                context = factoryContext,
-            )
-            assertEquals(3, offlineHistory.size)
-            assertEquals("gemini-3.1-flash-lite", offlineReply.modelId)
-            assertTrue("Offline chat fallback must still answer with FE-101 details", offlineReply.text.contains("FE-101"))
-
-            val offlineTranscriber = AudioTranscriptionService(serverEndpointUrl = "http://127.0.0.1:9/offline-unreachable")
-            val offlineTranscript = offlineTranscriber.transcribeAudioBytes(wavBytes, contextHint = "FE-101")
-            assertEquals("gemini-3.5-transcribe", offlineTranscript.model)
-            assertTrue("Offline transcription must include equipment context hint FE-101", offlineTranscript.text.contains("FE-101"))
-        } finally {
-            db.close()
-        }
-    }
-
-    @Test
     fun Priority5_pdfExportSaveShareAndOpenOnAndroidDevice() = runBlocking {
         // =========================================================================================
         // TEST 5: PDF TEST (Export, Save, Share & Open Reports on Android)
@@ -457,8 +385,8 @@ class ProductionValidationSuiteTest {
             )
             val capturedEntity = repo.getCapturedInspection(capturedId)!!
             reportService.setSelectedCheckpointId(capturedId, cpId)
-            val equipDetails = repo.resolveCapturedEquipmentDetails(capturedEntity, cpId, "Arafat Haque")
-            val capturedPdfFile = reportService.exportCapturedInspectionPdf(capturedEntity, equipDetails)
+            val equipDetails = repo.resolveCapturedEquipmentDetails(capturedEntity, cpId)
+            val capturedPdfFile = reportService.exportCapturedInspectionPdf(capturedEntity, equipDetails, exportedBy = "Arafat Haque")
 
             assertTrue("Captured inspection PDFBox A4 report must exist", capturedPdfFile.isFile && capturedPdfFile.length() > 500L)
             PDDocument.load(capturedPdfFile).use { doc ->
@@ -466,7 +394,7 @@ class ProductionValidationSuiteTest {
                 val text = PDFTextStripper().getText(doc)
                 assertTrue("PDF text must include equipment code EL-204", text.contains("EL-204"))
                 assertTrue("PDF text must include equipment name", text.contains("Main Distribution Panel"))
-                assertTrue("PDF text must include inspector name Arafat Haque", text.contains("Arafat Haque"))
+                assertTrue("PDF text must name Arafat Haque as the person who exported it", text.contains("Report exported by") && text.contains("Arafat Haque"))
                 assertTrue("PDF text must include status tag FAIL", text.contains("FAIL"))
             }
 

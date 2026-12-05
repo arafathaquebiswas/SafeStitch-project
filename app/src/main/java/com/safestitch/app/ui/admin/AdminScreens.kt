@@ -452,8 +452,17 @@ fun SqlDatabaseScreen(container: AppContainer, onBack: () -> Unit) {
 
     suspend fun refreshTablesAndRun(sql: String) {
         val (loadedTables, loadedResult) = withContext(Dispatchers.IO) {
-            val writableDb = container.database.openHelper.writableDatabase
-            SqlDatabaseInspector.inspectTables(writableDb) to SqlDatabaseInspector.executeReadOnlyQuery(writableDb, sql)
+            // Room opens (and if needed upgrades) the file first; the inspector then reads it on its own
+            // connection that SQLite keeps read-only, never on the app's writable connection.
+            try {
+                val path = checkNotNull(container.database.openHelper.readableDatabase.path) { "The database file has no path." }
+                SqlDatabaseInspector.readOnly(path) { db ->
+                    SqlDatabaseInspector.inspectTables(db) to SqlDatabaseInspector.executeReadOnlyQuery(db, sql)
+                }
+            } catch (e: Exception) {
+                emptyList<SqlTableStat>() to SqlQueryResult(sql, emptyList(), emptyList(), 0L,
+                    error = "Could not open the database read-only: " + (e.message ?: e.javaClass.simpleName))
+            }
         }
         tables = loadedTables
         queryResult = loadedResult

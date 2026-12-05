@@ -69,7 +69,10 @@ clean() { printf '%s' "$1" | tr -d ',=+"\\<>;#' | sed -e 's/^ *//' -e 's/ *$//';
 
 if (( AUTO_MODE )); then
   DNAME="CN=SafeStitch, O=SafeStitch Inspection, C=BD"
-  PW1="${SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD:-SafeStitchUploadKey2026!}"
+  # No built-in password: an automated run must be given one, and it must be strong enough.
+  PW1="${SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD:-}"
+  [[ ${#PW1} -ge 12 ]] || die "Automatic mode needs the password in SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD (at least 12 characters).
+Run the script yourself in Terminal instead to type the password privately."
 else
   cat <<EOF
 
@@ -128,10 +131,12 @@ cleanup_on_error() {
 }
 trap cleanup_on_error ERR
 
+IN_KEYCHAIN=0
 if (( IS_MAC )) && command -v security >/dev/null 2>&1 && command -v xxd >/dev/null 2>&1; then
   HEX="$(printf '%s' "$PW1" | xxd -p | tr -d '\n')"
   printf 'add-generic-password -s %s -a %s -X %s\n' "$KC_SERVICE" "$KC_ACCOUNT" "$HEX" | security -i >/dev/null 2>&1 || true
   unset HEX
+  if security find-generic-password -s "$KC_SERVICE" -a "$KC_ACCOUNT" >/dev/null 2>&1; then IN_KEYCHAIN=1; fi
 fi
 
 mkdir -p "$KEY_DIR"
@@ -153,7 +158,8 @@ cat > "$PROPS" <<EOF
 # SafeStitch release signing settings, read by app/build.gradle.kts.
 storeFile=$KEYSTORE
 keyAlias=$ALIAS
-storePassword=$PW1
+# The password is not in this file: it is in the macOS Keychain item below, or in the
+# SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD environment variable when you build.
 keychainService=$KC_SERVICE
 keychainAccount=$KC_ACCOUNT
 # Upload certificate fingerprint; scripts/build-deliverables.sh checks the AAB against it.
@@ -186,3 +192,8 @@ NEXT STEPS
   1. Back up the folder above now (see $BACKUP_NOTE).
   2. Build the deliverables:   ./scripts/build-deliverables.sh
 EOF
+if (( ! IN_KEYCHAIN )); then
+  say ""
+  say "The password could not be saved in the macOS Keychain. Release builds will need it in the"
+  say "SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD environment variable (set it only in your own Terminal session)."
+fi

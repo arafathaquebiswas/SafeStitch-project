@@ -105,7 +105,8 @@ class CapturedInspectionsMigrationAndOfflineFlowTest {
         assertEquals(1L, db.long("SELECT COUNT(*) FROM corrective_actions"))
         assertEquals("OPEN", db.string("SELECT status FROM corrective_actions"))
         assertEquals(1L, db.long("SELECT COUNT(*) FROM action_events"))
-        assertEquals(3L, db.long("SELECT COUNT(*) FROM captured_inspections"))
+        // The upgrade creates the table but no sample rows: rows pointing at photos that do not exist are not evidence.
+        assertEquals(0L, db.long("SELECT COUNT(*) FROM captured_inspections"))
         db.close()
     }
 
@@ -127,7 +128,7 @@ class CapturedInspectionsMigrationAndOfflineFlowTest {
             assertEquals("Guard missing on M12", row.action.description)
             assertEquals(null, roomDb.inspectionDao().get(2)!!.inspection.completedAt)
             val captured = roomDb.inspectionDao().observeCapturedInspections().first()
-            assertEquals(3, captured.size)
+            assertEquals(0, captured.size)
         } finally {
             roomDb.close()
         }
@@ -152,12 +153,12 @@ class CapturedInspectionsMigrationAndOfflineFlowTest {
         val expectedFormattedTimestamp = formatDateTime(captureTimestamp)
         var capturedId: Long = -1L
 
-        // Session 1 (offline): open on-disk Room DB, verify 3 sample rows, capture 1 fresh photo, change its tag.
+        // Session 1 (offline): open on-disk Room DB, verify there are no invented rows, capture 1 fresh photo, change its tag.
         val db1 = SafeStitchDatabase.create(context)
         try {
             val repo1 = InspectionRepository(db1, photoStorage, clock = { captureTimestamp })
             val initialRows = repo1.observeCapturedInspections().first()
-            assertEquals("Expected 3 seeded sample rows on initial launch", 3, initialRows.size)
+            assertEquals("A fresh install has no captured photos until someone takes one", 0, initialRows.size)
 
             capturedId = repo1.recordCapturedInspection(
                 imagePath = freshPhotoFile.absolutePath,
@@ -168,7 +169,7 @@ class CapturedInspectionsMigrationAndOfflineFlowTest {
 
             val vm1 = CapturedInspectionsViewModel(repo1)
             val rowsAfterCapture = repo1.observeCapturedInspections().first()
-            assertEquals(4, rowsAfterCapture.size)
+            assertEquals(1, rowsAfterCapture.size)
             val freshRow = rowsAfterCapture.first { it.id == capturedId }
             assertEquals(freshPhotoFile.absolutePath, freshRow.imagePath)
             assertEquals(captureTimestamp, freshRow.timestamp)
@@ -200,7 +201,7 @@ class CapturedInspectionsMigrationAndOfflineFlowTest {
         try {
             val repo2 = InspectionRepository(db2, photoStorage)
             val persistedRows = repo2.observeCapturedInspections().first()
-            assertEquals(4, persistedRows.size)
+            assertEquals(1, persistedRows.size)
 
             val survived = repo2.observeCapturedInspection(capturedId).first()!!
             assertEquals(freshPhotoFile.absolutePath, survived.imagePath)
@@ -223,13 +224,14 @@ class CapturedInspectionsMigrationAndOfflineFlowTest {
             val resolvedEquip = repo2.resolveCapturedEquipmentDetails(
                 inspection = survived,
                 overrideCheckpointId = reportService.getSelectedCheckpointId(survived.id),
-                activeInspectorName = "R. Ahmed",
             )
             assertEquals("FE-101", resolvedEquip.equipmentCode)
             assertEquals("CO2 Extinguisher — Main Hall", resolvedEquip.equipmentName)
-            assertEquals("R. Ahmed", resolvedEquip.inspectorName)
+            assertEquals(com.safestitch.app.pdf.EquipmentLink.SELECTED, resolvedEquip.link)
+            // Captured records do not store who took the photo, so no inspector is reported for it.
+            assertEquals(null, resolvedEquip.inspectorName)
 
-            val exportedPdf = reportService.exportCapturedInspectionPdf(survived, resolvedEquip)
+            val exportedPdf = reportService.exportCapturedInspectionPdf(survived, resolvedEquip, exportedBy = "R. Ahmed")
             assertTrue("Exported branded PDF must exist and be non-empty", exportedPdf.isFile && exportedPdf.length() > 500L)
             com.tom_roush.pdfbox.pdmodel.PDDocument.load(exportedPdf).use { doc ->
                 assertEquals(1, doc.numberOfPages)
@@ -239,7 +241,8 @@ class CapturedInspectionsMigrationAndOfflineFlowTest {
                 val extractedText = com.tom_roush.pdfbox.text.PDFTextStripper().getText(doc)
                 assertTrue("PDF text must include equipment code FE-101", extractedText.contains("FE-101"))
                 assertTrue("PDF text must include equipment name", extractedText.contains("CO2 Extinguisher"))
-                assertTrue("PDF text must include inspector name", extractedText.contains("R. Ahmed"))
+                assertTrue("PDF text must name the person who exported it", extractedText.contains("Report exported by") && extractedText.contains("R. Ahmed"))
+                assertTrue("A real photo is not reported as missing", !extractedText.contains("PHOTO EVIDENCE MISSING"))
                 assertTrue("PDF text must include status tag PASS", extractedText.contains("PASS"))
             }
             exportedPdf.delete()

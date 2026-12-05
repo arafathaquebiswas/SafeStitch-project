@@ -745,8 +745,8 @@ def notes_master(dg, x, y, role, w=640):  # returns height
         "Scan (S09) pops itself on success and Submit pops the checklist (S11), so Back from the next screen skips them.",
         "Partial: Safety Assistant Chat and the Home voice note call a hard-coded http://10.0.2.2:3000 dev server (emulator only; "
         "cleartext is blocked in release) and otherwise show locally generated/canned text; RECORD_AUDIO is never requested at runtime.",
-        "Not drawn as screens: InspectionListScreen, CapturedInspectionDetailsScreen and ChatScreen aliases (no callers); "
-        "DatabaseSeed.seedSampleData (never called). See GAPS-AND-UNVERIFIED-FLOWS.md.",
+        "Not drawn as screens: InspectionListScreen, CapturedInspectionDetailsScreen and ChatScreen aliases (no callers). "
+        "See GAPS-AND-UNVERIFIED-FLOWS.md.",
     ]
     if role == "Inspector":
         lines = [
