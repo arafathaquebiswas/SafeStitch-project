@@ -5,9 +5,16 @@ CREATE TABLE IF NOT EXISTS staff (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('institution','platform')),
  campus INTEGER REFERENCES institutions, head INTEGER NOT NULL DEFAULT 0 CHECK(head IN (0,1)),
  invitation TEXT UNIQUE, expires INTEGER, credential TEXT UNIQUE, revoked INTEGER NOT NULL DEFAULT 0, issued_operation TEXT UNIQUE,
+ username TEXT COLLATE NOCASE, password TEXT, failed INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0,
  CHECK((role='platform' AND campus IS NULL) OR (role='institution' AND campus IS NOT NULL)),
  CHECK(head=0 OR (role='platform' AND revoked=0))
 );
+-- One row per signed-in phone. token is the SHA-256 of the cookie; created and expires are Unix seconds.
+CREATE TABLE IF NOT EXISTS sessions (
+ token TEXT PRIMARY KEY, staff INTEGER NOT NULL REFERENCES staff ON DELETE CASCADE,
+ created INTEGER NOT NULL, expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS staff_sessions ON sessions(staff);
 CREATE UNIQUE INDEX IF NOT EXISTS single_head ON staff(head) WHERE head=1;
 CREATE TRIGGER IF NOT EXISTS retain_head BEFORE DELETE ON staff WHEN OLD.head=1
  BEGIN SELECT RAISE(ABORT,'The Head Admin must be retained'); END;

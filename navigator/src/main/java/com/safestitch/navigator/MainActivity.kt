@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.OpenableColumns
@@ -31,6 +32,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.get
 import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
@@ -102,7 +104,7 @@ private fun NavigatorApp(model: NavigatorModel = viewModel()) {
                 Button(onClick = importFile, enabled = model.atlas != null && !model.busy, modifier = Modifier.testTag("import-plan")) { Text("Import plan") }
             }
             if (model.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            OutlinedButton(onClick = { openDesk() }, enabled = !model.busy) { Text("Campus safety and approved maps") }
+            OutlinedButton(onClick = { openDesk() }, enabled = !model.busy) { Text("Campus safety, maps and staff sign-in") }
             val atlas = model.atlas
             val bitmap = model.bitmap
             if (atlas != null && bitmap != null) {
@@ -155,8 +157,16 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
     val destinations = landmarks + floor.safetyDestinations
     val from = landmarks.find { it.id == fromId } ?: landmarks.firstOrNull()
     val to = destinations.find { it.id == toId } ?: landmarks.lastOrNull()
-    val route = remember(floor, from, to) { floor.routeTo(from?.id, to?.id) }
-    val nearestExit = remember(floor, from) { floor.nearestSafety(from?.id) }
+    // The drawing read as walls, so that no route stretch off the marked corridors crosses one.
+    val walls = remember(image, floor.width, floor.height) {
+        DrawingWalls(floor.width, floor.height) { x, y ->
+            image[(x.toLong() * image.width / floor.width).toInt().coerceIn(0, image.width - 1),
+                (y.toLong() * image.height / floor.height).toInt().coerceIn(0, image.height - 1)]
+        }
+    }
+    val rules = remember(floor, walls) { floor.routeRules(walls) }
+    val route = remember(floor, from, to, rules) { floor.routeTo(from?.id, to?.id, rules) }
+    val unattached = remember(floor, rules) { floor.unattachedSafetyMarkers(rules) }
     var aligning by rememberSaveable { mutableStateOf(false) }
     var gps by rememberSaveable { mutableStateOf(false) }
     var fix by remember { mutableStateOf<PhoneFix?>(null) }
@@ -173,6 +183,10 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
     var stepCount by remember { mutableIntStateOf(0) }
     var walkStatus by remember { mutableStateOf("") }
     var needsAnchor by remember { mutableStateOf(false) }
+    // Physical activity access lets live location use the phone's step sensor; without it steps are counted
+    // from the accelerometer.
+    val location = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+    val locationAndSteps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) location + Manifest.permission.ACTIVITY_RECOGNITION else location
     val gpsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         gps = context.canLocate()
         if (!gps) model.message = "Location access is off. You can still choose a known landmark on the floor plan."
@@ -188,11 +202,37 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
         view.keepScreenOn = gps || walking
         onDispose { view.keepScreenOn = false }
     }
-    WalkingSensors(walking, floor.alignment, { bearing ->
+    val projected = fresh?.let { floor.alignment?.project(it.coordinates) }
+    val mapScale = floor.alignment?.pixelsPerMetre
+    val preciseEnough = mapScale != null && fresh != null &&
+        fresh.accuracy <= minOf(25.0, minOf(floor.width, floor.height) / (2 * mapScale))
+    // Live location: the dot starts at a precise phone fix, then moves with the person's steps, and each new fix
+    // keeps it inside that fix's accuracy circle (keepWithin). Without the steps the dot stands still indoors,
+    // where a phone fix hardly changes over a few metres.
+    var liveDot by remember(floor.alignment) { mutableStateOf<PlanPoint?>(null) }
+    var liveSteps by remember(floor.alignment) { mutableIntStateOf(0) }
+    LaunchedEffect(gps, fresh?.elapsedMillis) {
+        if (!gps) { liveDot = null; liveSteps = 0; return@LaunchedEffect }
+        val fixOnPlan = projected?.takeIf { floor.contains(it) } ?: return@LaunchedEffect
+        val dot = liveDot
+        liveDot = when {
+            dot != null && mapScale != null && fresh != null -> keepWithin(dot, fixOnPlan, fresh.accuracy * mapScale)
+            preciseEnough -> fixOnPlan
+            else -> null
+        }
+    }
+    WalkingSensors(walking || (gps && liveDot != null), floor.alignment, { bearing ->
+        val calibration = floor.alignment ?: return@WalkingSensors
+        val stride = stepLength.toDoubleOrNull()?.takeIf { it in 0.2..1.8 } ?: 0.72
+        val live = liveDot
+        if (gps && live != null) {
+            val next = floor.matchStep(live, calibration.step(live, bearing, stride), CORRIDOR_MATCH_METRES * calibration.pixelsPerMetre)
+            if (floor.contains(next)) { liveDot = next; liveSteps++ }
+            return@WalkingSensors
+        }
         val p = anchored
-        val calibration = floor.alignment
-        if (walking && p != null && calibration != null) {
-            val stepped = calibration.step(p, bearing, stepLength.toDoubleOrNull() ?: 0.72)
+        if (walking && p != null) {
+            val stepped = calibration.step(p, bearing, stride)
             val next = floor.matchStep(p, stepped, CORRIDOR_MATCH_METRES * calibration.pixelsPerMetre)
             if (floor.contains(next)) {
                 anchored = next
@@ -205,33 +245,33 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
             }
         }
     }, { reason ->
+        // A gap in the walking sensors: the live dot starts again from the next precise fix.
+        if (gps) { liveDot = null; liveSteps = 0 }
         if (walking) {
             walking = false
             needsAnchor = true
             walkStatus = reason
         }
     })
-    val projected = fresh?.let { floor.alignment?.project(it.coordinates) }
-    val mapScale = floor.alignment?.pixelsPerMetre
-    val preciseEnough = mapScale != null && fresh != null &&
-        fresh.accuracy <= minOf(25.0, minOf(floor.width, floor.height) / (2 * mapScale))
-    val position = if (gps) projected?.takeIf { preciseEnough } else anchored
+    val position = if (gps) liveDot?.takeIf { fresh != null } ?: projected?.takeIf { preciseEnough } else anchored
     val uncertainty = if (gps && fresh != null) floor.alignment?.let { fresh.accuracy * it.pixelsPerMetre } else null
+    // Routes start only from a confirmed landmark, a walking estimate from one, or a phone fix this precise.
+    val routable = !gps || (fresh != null && fresh.accuracy <= ROUTE_ACCURACY_METRES)
     // Emergency mode: the way from where the person is now to the nearest fire exit.
     var emergency by rememberSaveable { mutableStateOf(false) }
     // With a live position the route always starts where the person is, so a missed turn simply gives a
-    // new way from there, the way a car navigator reroutes.
-    val liveRoute = remember(floor, position, emergency, to) {
+    // new way from there, the way a car navigator reroutes. It must join a marked corridor first.
+    val liveRoute: RouteResult? = remember(floor, position, routable, emergency, to, rules) {
         when {
-            position == null -> emptyList()
-            emergency -> floor.nearestSafetyFrom(position)
-            else -> floor.routeFrom(position, to?.id)
+            position == null || !routable -> null
+            emergency -> floor.nearestSafetyFrom(position, rules = rules)
+            else -> floor.routeFrom(position, to?.id, rules)
         }
     }
-    val liveExitRoute = if (emergency) liveRoute else emptyList()
     val shownRoute = when {
-        liveRoute.isNotEmpty() -> liveRoute
-        emergency && nearestExit != null -> floor.routeTo(from?.id, nearestExit.id)
+        liveRoute is RouteResult.Found -> liveRoute.stops
+        // Never draw a line that does not start where the person is, or one that leaves the corridors.
+        emergency || liveRoute != null -> emptyList()
         else -> route
     }
     var compass by remember { mutableStateOf<Double?>(null) }
@@ -239,7 +279,7 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
     val headingOnMap = compass?.let { c -> floor.alignment?.let { Math.toDegrees(it.northAngle) + c } }
     var lastWay by remember(floor) { mutableStateOf<List<Int>>(emptyList()) }
     var reroutedAt by remember { mutableLongStateOf(0L) }
-    val way = shownRoute.map { it.id }.filter { it != YOUR_POSITION_ID }
+    val way = shownRoute.map { it.id }.filter { !isVirtualStop(it) }
     LaunchedEffect(way) {
         // Passing waypoints only drops them from the front. Any other change of the way to the same
         // destination means the person left the route and a new way was chosen.
@@ -255,25 +295,31 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
             emergency = true
             if (!gps && anchored == null) {
                 if (context.canLocate()) gps = true
-                else gpsPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                else gpsPermission.launch(locationAndSteps)
             }
         }, colors = ButtonDefaults.buttonColors(containerColor = emergencyRed),
             modifier = Modifier.fillMaxWidth().testTag("emergency-exit")) {
-            Text(if (emergency) "Showing the way to the nearest fire exit" else "Emergency: show my nearest fire exit",
-                fontWeight = FontWeight.Bold)
+            Text(when {
+                !emergency -> "Emergency: show my nearest fire exit"
+                shownRoute.isNotEmpty() -> "Showing the way to the nearest fire exit"
+                else -> "Emergency route: safe route unavailable"
+            }, fontWeight = FontWeight.Bold)
         }
         if (emergency) {
             val exit = shownRoute.lastOrNull()
             val metres = floor.alignment?.let { a -> (routeLength(shownRoute) / a.pixelsPerMetre).roundToInt() }
+            val unavailable = "Safe route unavailable. "
+            val setItYourself = " Choose where you are in From below and tap “I’m at …”."
             Text(when {
-                exit == null -> "No fire exit can be reached along the marked corridors on this floor."
-                liveExitRoute.isNotEmpty() -> "Nearest fire exit: " + exit.name + (metres?.let { " · about $it m" }.orEmpty()) +
+                exit != null -> "Nearest fire exit: " + exit.name + (metres?.let { " · about $it m" }.orEmpty()) +
                     ". Follow the red line from your position."
-                gps -> "Finding your position… Until it appears, the red line starts at " + (from?.name ?: "the first landmark") +
-                    ". Indoors, tap “I’m at …” below to set your position yourself."
-                else -> "Red line from " + (from?.name ?: "the first landmark") + " to " + exit.name +
-                    ". Use phone location or tap “I’m at …” to start from where you are."
+                liveRoute is RouteResult.Unavailable -> unavailable + liveRoute.reason.words + " Follow the exit signs."
+                gps && fresh != null -> unavailable + "Phone location (±" + fresh.accuracy.roundToInt() +
+                    " m) is not precise enough to plan a route on this floor." + setItYourself
+                gps -> unavailable + "Finding your position…" + setItYourself
+                else -> unavailable + "Your position is not known." + setItYourself + " Or use phone location."
             }, color = emergencyRed, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("emergency-status"))
+            Text(EMERGENCY_CAUTION, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("emergency-caution"))
             TextButton(onClick = { emergency = false }) { Text("Leave emergency route") }
         }
     }
@@ -304,7 +350,7 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
         else Text("Approved floor · saved offline", modifier = Modifier.align(UiAlignment.CenterVertically))
     }
     FloorCanvas(floor, image, shownRoute, model.suggestions, editing, firstLink ?: selected, position, uncertainty,
-        !gps && stepCount > 0, if (emergency) emergencyRed else forest, headingOnMap) { point, pin ->
+        !gps && stepCount > 0, if (emergency) emergencyRed else forest, headingOnMap, radiusCentre = projected.takeIf { gps }) { point, pin ->
         if (model.busy) return@FloorCanvas
         if (!editing) { selected = pin?.id; return@FloorCanvas }
         if (!linking) {
@@ -329,7 +375,7 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
         }
     }
     if (editing) {
-        MapEditor(floor, model, linking, firstLink, { link -> linking = link; firstLink = null }, { aligning = true })
+        MapEditor(floor, model, linking, firstLink, { link -> linking = link; firstLink = null }, { aligning = true }, walls, unattached)
     } else {
         val safetyPins = floor.places.filter { it.kind != PlaceKind.Landmark }
         if (safetyPins.isNotEmpty()) {
@@ -356,18 +402,29 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
             // The route to the chosen destination: from the live position when there is one.
             val described = if (emergency) route else shownRoute
             val detail = when {
-                from == to && liveRoute.isEmpty() -> "Choose another destination."
+                !emergency && liveRoute is RouteResult.Unavailable -> "Safe route unavailable from your position. " + liveRoute.reason.words
+                from == to && liveRoute == null -> "Choose another destination."
+                described.isEmpty() && to in unattached -> "Safe route unavailable. " + to!!.name +
+                    " is not joined to a marked corridor without crossing a wall on the drawing."
                 described.isEmpty() -> "These places have no connected path. Add a corridor in Edit paths."
                 else -> {
                     val length = floor.alignment?.let { (routeLength(described) / it.pixelsPerMetre).roundToInt().toString() + " m · " }.orEmpty()
-                    length + described.joinToString(" → ") { it.name }
+                    length + described.filter { it.id != START_ACCESS_ID && it.id != END_ACCESS_ID }.joinToString(" → ") { it.name }
                 }
             }
-            Text(detail, color = forest, modifier = Modifier.testTag("route-summary"))
-            if (described.size >= 2 && described.last().kind != PlaceKind.Landmark) Text(
-                "The last stretch, from " + described[described.size - 2].name + " to " + described.last().name +
-                    ", is a straight line on the drawing. Follow the exit signs there.",
-                style = MaterialTheme.typography.bodySmall)
+            Text(detail, color = if (detail.startsWith("Safe route unavailable")) emergencyRed else forest,
+                modifier = Modifier.testTag("route-summary"))
+            if (described.size >= 2 && described.last().kind != PlaceKind.Landmark) {
+                val stretch = floor.alignment?.let {
+                    " (about " + (described[described.size - 2].point.distance(described.last().point) / it.pixelsPerMetre).roundToInt() + " m)"
+                }.orEmpty()
+                Text("The last stretch to " + described.last().name + stretch + " leaves the marked corridor. Follow the exit signs there.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (unattached.isNotEmpty()) Text(
+                "No route can end at " + unattached.joinToString { it.name } + ": not joined to a marked corridor.",
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("unattached-markers"))
         }
         HorizontalDivider()
         Text("My location", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -377,7 +434,7 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
                 else {
                     walking = false; anchored = null; stepCount = 0; walkStatus = ""
                     if (context.canLocate()) gps = true
-                    else gpsPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    else gpsPermission.launch(locationAndSteps)
                 }
             }, modifier = Modifier.testTag("device-location")) { Text(if (gps) "Stop location" else "Use phone location") }
         }
@@ -391,6 +448,10 @@ private fun FloorWorkspace(floor: FloorPlan, image: Bitmap, model: NavigatorMode
                     projected == null || !floor.contains(projected) -> "Phone fix is outside the selected floor plan."
                     else -> "Phone estimate on the floor you selected. The shaded circle shows horizontal accuracy."
                 })
+                if (liveDot != null) Text("Your dot moves with your steps between location updates and stays inside the shaded circle" +
+                    (if (liveSteps > 0) " · $liveSteps steps" else "") + ". Hold the phone with its top pointing where you walk: " +
+                    "to go back, turn around and walk; stepping backwards counts as walking forwards.",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("live-steps"))
                 TextButton(onClick = {
                     val uri = ("geo:" + fresh.coordinates.latitude + "," + fresh.coordinates.longitude + "?z=18").toUri()
                     try { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
@@ -444,9 +505,21 @@ private fun timeNow(): String = DateFormat.getTimeInstance(DateFormat.SHORT).for
 // How far a step that heads along a corridor may land from it and still be placed on it.
 private const val CORRIDOR_MATCH_METRES = 3.0
 
+// A phone fix must be at least this precise before a route is planned from it.
+private const val ROUTE_ACCURACY_METRES = 10.0
+
+private const val EMERGENCY_CAUTION = "This route follows only the corridors marked on this plan and avoids walls only as they " +
+    "appear on the drawing. It has not been checked on site and does not know about fire, smoke, crowds, locked doors " +
+    "or closed areas. Always follow exit signs and instructions from staff."
+
 @Composable
-private fun MapEditor(floor: FloorPlan, model: NavigatorModel, linking: Boolean, first: Int?, changeTool: (Boolean) -> Unit, align: () -> Unit) {
+private fun MapEditor(floor: FloorPlan, model: NavigatorModel, linking: Boolean, first: Int?, changeTool: (Boolean) -> Unit, align: () -> Unit,
+                      walls: DrawingWalls, unattached: List<Place>) {
     val review = model.suggestions.isNotEmpty()
+    // Reading every link against the drawing can take a moment on a large plan, so it runs off the main thread.
+    val crossing by produceState(emptyList<Corridor>(), floor, walls) {
+        value = withContext(Dispatchers.Default) { floor.corridorsCrossingDrawing(walls) }
+    }
     Text("Path editor", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
     if (review) {
         Text(model.suggestions.size.toString() + " proposed connections are dashed in amber. Check every line follows a walkable corridor. Tap its two endpoints to discard it.")
@@ -469,6 +542,20 @@ private fun MapEditor(floor: FloorPlan, model: NavigatorModel, linking: Boolean,
             style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = align, enabled = floor.landmarks.size >= 2 && !model.busy) {
             Text(if (floor.alignment == null) "Align scale and north" else "Edit map alignment")
+        }
+        if (unattached.isNotEmpty()) Text(
+            "Not joined to a marked corridor (within 5 m and with no wall on the drawing in between), so no route can end there: " +
+                unattached.joinToString { it.name } + ". Place a landmark at each door and link it to the corridor.",
+            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.testTag("editor-unattached-markers"))
+        if (crossing.isNotEmpty()) {
+            val names = floor.landmarks.associate { it.id to it.name }
+            Text(crossing.size.toString() + " marked link" + (if (crossing.size == 1) " crosses" else "s cross") +
+                " a dark line on the drawing away from its ends: " +
+                crossing.take(5).joinToString { names[it.a] + " – " + names[it.b] } + (if (crossing.size > 5) ", …" else "") +
+                ". Routes follow every marked link, so check that each one is a real walkway and not through a wall.",
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("editor-crossing-links"))
         }
     }
 }

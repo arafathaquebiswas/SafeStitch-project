@@ -128,7 +128,6 @@ if [[ ! -f "$SIGNING_PROPS" ]]; then
 fi
 prop() { sed -n "s/^$1=//p" "$SIGNING_PROPS" | head -1; }
 STORE_FILE="$(prop storeFile)"
-STORE_PASS="$(prop storePassword)"
 EXPECTED_SHA256="$(prop certificateSha256 | tr -d '[:space:]')"
 KC_SERVICE="$(prop keychainService)"; KC_SERVICE="${KC_SERVICE:-SafeStitch-upload-keystore}"
 KC_ACCOUNT="$(prop keychainAccount)"; KC_ACCOUNT="${KC_ACCOUNT:-safestitch-upload}"
@@ -140,7 +139,8 @@ if [[ -f "$CERT_PEM" ]]; then
   PEM_SHA256="$("$KEYTOOL" -printcert -file "$CERT_PEM" | awk '/SHA256:/ {print $2; exit}')"
   [[ "$PEM_SHA256" == "$EXPECTED_SHA256" ]] || fail "The upload certificate file does not match certificateSha256 in $SIGNING_PROPS."
 fi
-if [[ -z "${SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD:-}" && -z "${STORE_PASS:-}" ]]; then
+# The password comes only from the environment or the Keychain, never from a file.
+if [[ -z "${SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD:-}" ]]; then
   security find-generic-password -s "$KC_SERVICE" -a "$KC_ACCOUNT" >/dev/null 2>&1 \
     || fail "The upload-key password is not in the Keychain (item '$KC_SERVICE', account '$KC_ACCOUNT').
   Re-add it with:  security add-generic-password -s $KC_SERVICE -a $KC_ACCOUNT -w"
@@ -206,6 +206,9 @@ if ! grep -q 'cleartextTrafficPermitted.*=false' <<<"$NSC" || grep -q 'domain-co
 fi
 rm -rf "$UNIVERSAL_DIR"
 ok "Manifest: $M_PACKAGE, versionName $M_NAME, versionCode $M_CODE, minSdk $M_MIN, targetSdk $M_TARGET, not debuggable, https-only network config, no unexpected permissions"
+# Demo accounts are debug-only: the release bundle must not contain their usernames or passwords.
+"$ROOT/scripts/check-no-demo-credentials.sh" "$SRC_AAB" || fail "The release bundle contains demo-account details. Refusing to deliver it."
+ok "No demo-account usernames or passwords in the release bundle"
 
 cp "$SRC_AAB" "$RELEASE_AAB"
 cmp -s "$SRC_AAB" "$RELEASE_AAB" || fail "Copying the bundle to $RELEASE_AAB failed."

@@ -10,8 +10,8 @@ Campus Navigator has two parts:
 | Role | Signs in? | What they do |
 |---|---|---|
 | Normal user | No. Open the app and use it. | Browse approved floor plans and navigate. Scan equipment QR labels. Report a problem with a photo, a pin on the floor and an urgency, then follow it with the private reference. Suggest a blueprint PDF. |
-| Institution Administrator | No sign-in screen. Their phone is authorized once with an invitation. | Manage their own institution only. Submit blueprint PDFs for approval and mark them up. Register equipment and write its instructions. Run inspections. Review incident reports, assign repairs and post progress and repair photos. |
-| Platform Admin | Same as above. | Add Institution Administrators, other Platform Admins and institutions. Approve, request changes to, or reject blueprint requests. Revoke a staff device. |
+| Institution Administrator | Yes, with a username and password (**Staff sign in**). | Manage their own institution only. Submit blueprint PDFs for approval and mark them up. Register equipment and write its instructions. Run inspections. Review incident reports, assign repairs and post progress and repair photos. |
+| Platform Admin | Yes, the same way. | Add Institution Administrators, other Platform Admins and institutions. Approve, request changes to, or reject blueprint requests. Reset a staff member's sign-in or revoke their access. |
 
 Exactly one Platform Admin is the **Head Admin**. The Head Admin is created on the server by `campus.py init` and nowhere else. The database allows only one, and a Head Admin cannot be revoked, deleted or demoted. Other Platform Admins can add more Platform Admins, but none of them becomes a second Head Admin.
 
@@ -50,7 +50,15 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - `instance/` and `.venv/` are git-ignored. Back up the database file. It holds the blueprints and photos.
 - Times are stored in UTC and shown in Bangladesh time (Asia/Dhaka, UTC+6), for example "1 Dec 2026, 6:26 PM". Deadlines and expiry warnings use the date in Bangladesh.
 
-**Authorize a staff phone.** A Platform Admin opens **Staff**, enters the person's name and role (and institution, for an Institution Administrator), and gets a one-time invitation code valid for 24 hours. The staff member opens **Campus safety** in the app, chooses **Set up a staff device** and enters the code. That phone then stays authorized for a year, and the app has no sign-in or sign-out screens. **Revoke device** on the Staff page withdraws it.
+**Staff sign-in.** Staff open **Campus safety, maps and staff sign-in** in the app and choose **Staff sign in**. The header then shows their name and role (Head Admin, Platform Admin or Institution Administrator) and a **Sign out** button; signing out ends the session on the server.
+
+- **Add a staff member.** A Platform Admin opens **Staff**, enters the person's name and role (and institution, for an Institution Administrator), and gets a one-time invitation code valid for 24 hours. The new staff member chooses **Activate with an invitation**, enters the code and chooses a username and a password of at least 10 characters. They are signed in, and from then on they sign in with that username and password on any phone.
+- **The Head Admin** activates the same way with the invitation that `campus.py init` writes to the private file.
+- **Forgotten password.** A Platform Admin chooses **Reset sign-in** on the Staff page. The old password and every session stop working, and a new invitation lets the person choose a new password. The Head Admin uses `campus.py recover-head` instead.
+- **Change password** under **My account** (tap your name in the header). Other phones signed in to the account are signed out.
+- **Revoke access** signs the person out everywhere and stops them signing in. It cannot be undone; invite them again if needed.
+- After 5 wrong passwords an account is locked for 15 minutes. A session lasts 30 days. Passwords are stored only as salted scrypt hashes.
+- A phone authorized with an invitation before sign-in existed stays signed in after the upgrade. Under **My account** its owner chooses a username and password, so they can sign in again after signing out.
 
 ## Make a floor navigable
 
@@ -65,15 +73,26 @@ With a calibrated floor and a position on the route, **Navigate** shows your nex
 
 ## In an emergency
 
-On any floor with a fire exit, the red **Emergency: show my nearest fire exit** button above the map turns on location and draws a red line from where the person is to the closest fire exit along the marked corridors. The line and the distance update as they move, so it switches to another exit when that one becomes closer. Indoors, where GPS is often too weak, tap **I’m at …** at a known landmark (and optionally **Estimate as I walk**); the red line then starts from that point. The emergency line follows the corridors the administrator marked, so mark every corridor that leads to an exit.
+On any floor with a fire exit, the red **Emergency: show my nearest fire exit** button above the map turns on location. The red line is drawn only when the app has a position it can use and a route it can check against the plan. Otherwise the screen says **Safe route unavailable** and gives the reason. It never draws a straight line across the drawing instead.
 
-While someone has a live position, a blue card above the map gives Google-style directions, for example "In 14 m, turn right towards Fire Exit 2", with a large arrow that points the way to walk (using the phone's compass) and a beam on the dot showing where the phone faces. The route is always rebuilt from where the person is, so after a missed turn the card says "You left the route" and shows the new way, or switches to another exit when that one is closer. Within 3 m of the destination (2 m with the walking estimate) it says "You have reached …".
+- **A known position.** Tap **I'm at …** at a landmark (and optionally **Estimate as I walk**), or use a phone fix of ±10 m or better on a floor aligned to geographic coordinates. A broader fix still shows the dot but is not used for a route.
+- **Joined to a marked corridor.** The position must be within 3 m of a marked corridor. The straight stretch to that corridor must not cross a wall on the drawing; dark lines on the floor image count as walls.
+- **Along marked corridors only.** From there the route follows the corridors the administrator marked. Corridors that are not connected to each other give no route.
+- **Exits joined to the corridors.** An exit, assembly point or shelter is reached by a final straight stretch of at most 5 m from a corridor. That stretch must not cross a wall on the drawing. The 0.75 m around the marker is not checked, because the marker sits on the door frame. Exits that fail this are listed in red in **Navigate** and in **Edit paths**, and no route ends there. Place a landmark at each exit door and link it to the corridor. **Edit paths** also lists marked links that cross a dark line on the drawing, so they can be checked.
+
+While someone has a usable position, the line and the distance update as they move, and the route switches to another exit when that one becomes closer. A blue card above the map gives directions, for example "In 14 m, turn right towards Fire Exit 2". It has a large arrow that points the way to walk (using the phone's compass) and a beam on the dot showing where the phone faces. After a missed turn the card says "You left the route" and shows the new way from where the person is. Within 3 m of the destination (2 m with the walking estimate) it says "You have reached …".
+
+**What it does not do.** The route follows the plan as drawn and marked. It has not been checked on site. The app knows nothing about fire, smoke, crowds, locked or blocked doors, or closed areas. A corridor can only be closed by removing it from the plan; there is no "closed" or "restricted" marking. Walls are read from the drawing, not from the building:
+- Text, furniture and dark room colours can count as walls. The app then refuses a route rather than guessing.
+- Walls drawn in very pale colours are not seen.
+
+The emergency screen says this every time. **Campus Navigator has not been validated for real emergency use.** Use it only as a guide alongside exit signs, alarms and instructions from staff, never instead of them.
 
 ## Show your position
 
-- **Live phone location.** Select **Use phone location** and grant foreground location access. The app displays coordinates and horizontal accuracy as Android provides fixes. To show the dot on your floor, use **Edit paths → Align scale and north → Geographic coordinates** with two widely separated landmarks of known latitude and longitude. Select the physical floor yourself.
+- **Live phone location.** Select **Use phone location** and grant foreground location access. The app displays coordinates and horizontal accuracy as Android provides fixes. To show the dot on your floor, use **Edit paths → Align scale and north → Geographic coordinates** with two widely separated landmarks of known latitude and longitude. Select the physical floor yourself. Indoors a phone fix hardly changes over a few metres, so the dot starts at the first precise fix and then moves with your steps, in the direction the top of the phone points. Each new fix pulls the dot back only when it has left that fix's shaded accuracy circle. To go back, turn around and walk: a step counter cannot tell a step backwards from a step forwards. Turning the phone on the spot only turns the arrow.
 - **Indoor walking estimate.** Align the map using those coordinates or the measured straight-line distance and magnetic bearing between two landmarks. In **Navigate**, select your actual starting landmark and tap **I’m at…**. Set your approximate metres per step, then select **Estimate as I walk**. Hold the phone flat with the top pointing forward. The app counts steps with the phone's step sensor, or with the accelerometer on phones that have none (or when physical activity access is off), and reads the heading from the compass sensors. While you walk along a marked corridor the estimate stays on that corridor; turning into a room leaves it. The screen stays on during a walk or live location, because a screen time-out would pause it. Confirm another known point to correct drift.
-- **Safety symbols.** Add a fire exit, fire assembly point, earthquake assembly point, or flood shelter using the designation on the current campus safety plan. Registered equipment appears on approved floors too. Fire exits, assembly points and shelters can be chosen under **To**, or with **Route to nearest fire exit**. The route follows the corridors to the landmark nearest the marker and finishes with a short straight line to it, which the app points out, so place a landmark close to each exit for the best route.
+- **Safety symbols.** Add a fire exit, fire assembly point, earthquake assembly point, or flood shelter using the designation on the current campus safety plan. Registered equipment appears on approved floors too. Fire exits, assembly points and shelters can be chosen under **To**. The route follows the marked corridors and finishes with a straight stretch of at most 5 m to the marker, which must not cross a wall on the drawing and which the app points out. A marker further from every corridor gets no route, so place a landmark at each exit door and link it.
 
 Imported drawings, map alignment and reviewed corridors are saved in the app’s private storage. Live positions stay in memory. Location and motion listeners run while the app is in the foreground.
 
@@ -86,7 +105,7 @@ Imported drawings, map alignment and reviewed corridors are saved in the app’s
 | 3 | Offline floor library: building and floor selection, zoom, pan | App: `MainActivity.kt`, `FloorStore.kt`, `FloorCanvas.kt` |
 | 4 | Blueprint-to-map editor: landmarks, corridors, calibration | App **Edit paths**; service plan page (`static/campus.js`) |
 | 5 | Live location and walking estimate from a confirmed landmark | App: `Positioning.kt` |
-| 6 | Walking directions: next landmark, distance left, off-route notice | App: `FloorPlan.kt` (`route`, `walkingProgress`) |
+| 6 | Walking directions: next landmark, distance left, off-route notice; "Safe route unavailable" with the reason | App: `FloorPlan.kt` (`route`, `routeFrom`, `nearestSafetyFrom`, `DrawingWalls`, `walkingProgress`) |
 | 7 | Safety map: exits, assembly points, shelters, registered equipment | App and service map symbols; equipment pins in `/api/floors/<id>` |
 | 8 | Equipment register: ID, location, purchase and expiry dates, instructions | Service: **Equipment**; `safety.py` |
 | 9 | Printable QR labels and PDF manuals | Service: label and manual PDFs (`documents.py`). The label links to the manual address, so editing the manual never needs a new label. App **Scan label** reads a label photo. |
@@ -104,3 +123,23 @@ cd navigator/service && .venv/bin/python -m unittest test_campus   # service wor
 ```
 
 You can also select the `navigator` run configuration in Android Studio.
+
+`FloorPlanTest` (18 tests) includes the routing safety checks:
+- a wall between the person and the corridor;
+- a person too far from any corridor;
+- exits too far away, or behind a wall;
+- corridors that are not connected;
+- a corridor taken out of the plan (the route goes round, or there is none);
+- links drawn through a wall;
+- the reserved route-stop ids.
+
+One test walks a grid of positions over a copy of the example floor and its walls. It checks that every leg of every route either lies on a marked corridor or is a short stretch that crosses no wall.
+
+### Still needs testing on real phones and buildings
+
+These tests use drawings and positions made up in code. They do not show how the app behaves in a real building. Before relying on it, check on site:
+- GPS accuracy indoors (usually worse than ±10 m, so routes need "I'm at …");
+- step counting and compass drift during **Estimate as I walk**;
+- how well the wall reading works on each real floor drawing (text, door arcs, coloured rooms);
+- that every marked corridor is really walkable and every exit door really opens;
+- screen-on behaviour and battery use during a long walk.

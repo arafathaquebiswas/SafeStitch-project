@@ -15,6 +15,19 @@ Requirements: Android Studio (or the Android SDK command-line tools) and JDK 17+
 ```
 
 The test APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+
+What the tests cover, and what they cannot:
+- **Unit tests (JVM)** include:
+  - photo evidence: no invented records, exact equipment links only, warning PDFs for missing or
+    unreadable photos;
+  - SQL inspector security: every kind of write is refused, and the database file is compared
+    before and after.
+- **Device tests (emulator)** cover database upgrades, the PDF report, roles, hazards, corrective
+  actions, and the SQL inspector on Android's own SQLite.
+- **Only a real phone can show:**
+  - the camera (QR scanning and photos);
+  - opening and sharing PDFs with other apps;
+  - sync with your real server.
 Release builds (signed AAB/APK for Google Play) are described in the main [README](../README.md).
 
 ## 2. Install and first run

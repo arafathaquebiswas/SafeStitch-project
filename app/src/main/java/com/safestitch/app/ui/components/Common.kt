@@ -102,24 +102,35 @@ fun StatusChip(text: String, color: Color, modifier: Modifier = Modifier) {
 /** Square thumbnail of an inspection photo, decoded off the main thread. */
 @Composable
 fun PhotoThumbnail(file: File, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, file) {
-        value = withContext(Dispatchers.IO) { ImageUtils.decodeSampled(file, 320)?.asImageBitmap() }
+    // null while loading; afterwards the decoded picture, or no picture when the file is missing or unreadable.
+    val loaded by produceState<Pair<ImageBitmap?, Boolean>?>(initialValue = null, file) {
+        value = withContext(Dispatchers.IO) { ImageUtils.decodeSampled(file, 320)?.asImageBitmap() to true }
     }
+    val missing = loaded?.first == null && loaded?.second == true
     Box(
         modifier = modifier
             .size(76.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(if (missing) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        val decoded = bitmap
-        if (decoded != null) {
-            Image(decoded, contentDescription = "Inspection photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        } else {
-            Icon(
+        val decoded = loaded?.first
+        when {
+            decoded != null ->
+                Image(decoded, contentDescription = "Inspection photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            missing ->
+                // A warning, not a stand-in picture: the photo file is not on this phone or can't be read.
+                Text(
+                    text = "Photo\nmissing",
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                )
+            else -> Icon(
                 painterResource(R.drawable.ic_photo_camera),
-                contentDescription = "Inspection photo",
+                contentDescription = "Loading photo",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(28.dp),
             )

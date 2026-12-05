@@ -53,3 +53,7 @@ dt {font-weight:650}dd {margin:0 0 9px}
 .copy-status {font-size:.9rem;color:#175e50}
 .offscreen {position:fixed;left:-9999px;top:0;opacity:0}
 footer {margin-top:32px;padding-top:12px;border-top:1px solid #becdc6}
+.who {display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px 10px;text-align:right}
+header form,.actions form {margin:0}
+.small {padding:5px 10px;font-size:.85rem}
+.notice.error {border-color:#c58b84;background:#f8e7e4}

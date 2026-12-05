@@ -114,7 +114,6 @@ object Migration2To3 : Migration(2, 3) {
                     "SELECT ca.id, NULL, 'OPEN', ca.createdByName, ca.createdAt, 'Created when the app was upgraded' FROM corrective_actions ca",
             )
         }
-        if ("captured_inspections" in createdTables) DatabaseSeed.seedSampleCapturedInspections(db)
     }
 
     private fun SupportSQLiteDatabase.hasTable(name: String): Boolean =

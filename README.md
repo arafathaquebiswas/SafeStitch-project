@@ -62,6 +62,16 @@ It runs on Android 9 (API 28) and newer.
 - **PDF report.** An A4 report with the result, score, findings, corrective actions and their
   history, all photos, the equipment's QR code and sign-off lines. **Open PDF** shows it inside
   the app (no PDF app needed); **Share** and **Save a copy…** send or store it.
+- **Photo evidence is never made up.** A camera photo is linked to equipment only by an exact
+  match: equipment a person chose on the Inspection Details screen, the same photo file used in
+  an inspection, or a tag equal to one equipment code. Otherwise it says **Not linked to
+  registered equipment**, and no inspector is filled in that was not recorded. If the photo
+  file is missing or cannot be read, the screen and the PDF show a red **PHOTO EVIDENCE
+  MISSING** (or **UNREADABLE**) warning, and no picture is put in its place. A new install
+  starts with the checklists only, with no sample records.
+- **SQL inspector (admin).** **Admin tools › SQL Database** shows the tables and runs queries
+  on a separate connection that SQLite opens read-only. Changes, including writable `PRAGMA`
+  commands, `ATTACH` and `VACUUM INTO`, are refused, and the database is never modified.
 - **History and dashboard.** History filters by status, result, period, location, inspector,
   type and text. Home shows inspection totals, pass rate and average score, corrective actions
   by status, overdue items and pass rate per building.
@@ -106,7 +116,7 @@ SDK, and you are ready.
 Google Play needs every upload signed with the same **upload key**. Create it once:
 
 ```bash
-cd "/Users/arafat/Desktop/SafeStitch project"
+cd "/Users/arafat/Desktop/SafeStitch-project"
 ./scripts/create-upload-key.sh
 ```
 
@@ -129,7 +139,42 @@ Nothing secret is stored inside this project or in `deliverables/`. Gradle
 `signing.properties` and the password from the Keychain when it builds the release. If macOS
 asks whether **security** may use the Keychain item, choose **Always Allow**.
 
-The script refuses to overwrite an existing key.
+The script refuses to overwrite an existing key. In automatic mode (`--auto`, used by
+`build-deliverables.sh` when no key exists) it needs the password in the
+`SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD` environment variable. There is no built-in password.
+
+## Replace the upload key made on 15 November 2026 (do this once)
+
+The key now in `~/.android-keystores/safestitch/` was not made by the script above. An
+earlier version of `app/build.gradle.kts` created it automatically, with a fixed password
+written in that file. That password is in Git history (commit `ae57d7c`, which was pushed to
+GitHub), so anyone who can see the repository knows it. Its `signing.properties` also holds
+the password in plain text, and its files can be read by other accounts on this Mac. The
+build no longer creates keys, contains a password, or reads one from a file. Release builds
+stop with a clear message until a key with a password only you know is set up.
+
+The key itself (`safestitch-upload.jks`) was never committed. If no bundle signed with it has
+been uploaded to Google Play yet, replacing it is safe and changes nothing for users:
+
+1. In your own **Terminal**, move the old key aside (keep it until step 4):
+   ```bash
+   mv ~/.android-keystores/safestitch ~/.android-keystores/safestitch-retired-2026-11-15
+   ```
+2. Create the new key: `./scripts/create-upload-key.sh`. It sees the old Keychain entry with
+   no key next to it and asks to delete it: answer `y`. Choose a new password (not the old
+   one); it goes into the Keychain.
+3. Back up the new folder (next section), then run `./scripts/build-deliverables.sh`.
+4. When the new release bundle builds, delete the retired folder.
+
+The application ID (`com.safestitch.inspection`) does not change. With Play App Signing,
+Google keeps the app signing key and the upload key only proves an upload came from you. The
+first upload registers the new upload certificate. **If you did upload a bundle signed with
+the old key,** do not replace it this way. Request an upload key reset instead (see *Lost
+upload key or password*).
+
+Removing the password from Git history would mean rewriting published history (a force push)
+and would not stop anyone who already has a copy. Replacing the key makes the leaked password
+useless, so a history rewrite is not needed.
 
 ## Back up the upload key
 
@@ -294,8 +339,9 @@ app/src/main/java/com/safestitch/app/
   qr/          ZXing QR encode/decode + CameraX analyzer (offline, no Play services)
   pdf/         PDF report and QR-label sheet (android.graphics.pdf.PdfDocument)
   ui/          Compose Material 3 screens: home, scan, checkpoint form/list, inspection, camera, report, settings
-app/src/test/         JVM unit tests (QR decoding, scoring, templates, file names)
-app/src/androidTest/  instrumented tests (Room repository, PDF report, printed QR label decodes back)
+app/src/test/         JVM unit tests (QR decoding, scoring, templates, file names, photo evidence, SQL inspector security)
+app/src/androidTest/  instrumented tests (Room repository and upgrades, PDF report, printed QR label decodes back,
+                      roles, hazards, corrective actions, SQL inspector on the device's SQLite)
 scripts/              build-deliverables, create-upload-key, bump-version, device-smoke-test
 ```
 
@@ -306,6 +352,23 @@ Useful commands:
 ./gradlew :app:connectedDebugAndroidTest             # instrumented tests (device/emulator needed)
 ./gradlew :app:assembleDebug                         # debug APK only
 ```
+
+Checks for the problems fixed on 5 December 2026:
+
+- `CapturedEvidenceIntegrityTest`:
+  - a new install has no invented records;
+  - a photo without an exact match is never linked to other equipment;
+  - every link says how it was made;
+  - a missing or unreadable photo gives a warning PDF with no picture in it;
+  - a real photo is embedded once, at its own size.
+- `SqlInspectorReadOnlySecurityTest` (JVM) and `SqlInspectorReadOnlyDeviceTest` (emulator): writes,
+  writable `PRAGMA`s, `ATTACH`, `VACUUM INTO` and statements hidden in `WITH …` are all refused,
+  and the database file is compared before and after.
+
+Still to check on a real phone (the emulator and JVM tests cannot show these):
+- the camera (QR scanning and inspection photos) on real hardware;
+- opening and sharing PDFs with the phone's own apps;
+- the optional sync against your real server over https.
 
 Pinned versions are in [`gradle/libs.versions.toml`](gradle/libs.versions.toml): AGP 9.4.1,
 Kotlin 2.4.21, Compose BOM 2026.09.00, CameraX 1.6.2, Room 2.8.5, ZXing 3.5.4, Gradle 9.6.0

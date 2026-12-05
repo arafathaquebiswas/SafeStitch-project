@@ -51,7 +51,9 @@ private data class Frame(val left: Float, val top: Float, val scale: Float) {
 fun FloorCanvas(
     floor: FloorPlan, bitmap: Bitmap, route: List<Place>, suggestions: List<Corridor>,
     editing: Boolean, selected: Int?, position: PlanPoint?, radius: Double?,
-    estimated: Boolean, routeColor: Color = forest, heading: Double? = null, onTap: (PlanPoint, Place?) -> Unit,
+    estimated: Boolean, routeColor: Color = forest, heading: Double? = null,
+    // Where the accuracy circle is drawn: the phone fix, which the dot can leave as the person walks.
+    radiusCentre: PlanPoint? = null, onTap: (PlanPoint, Place?) -> Unit,
 ) {
     var zoom by remember(floor.id) { mutableFloatStateOf(1f) }
     var pan by remember(floor.id) { mutableStateOf(Offset.Zero) }
@@ -128,7 +130,7 @@ fun FloorCanvas(
                 val at = f.screen(position)
                 val r = radius?.let { abs(it * f.scale).toFloat() }
                 if (r != null && r.isFinite()) {
-                    drawCircle(navy.copy(alpha = .13f), min(r, size.maxDimension * 2), at)
+                    drawCircle(navy.copy(alpha = .13f), min(r, size.maxDimension * 2), radiusCentre?.let { f.screen(it) } ?: at)
                 }
                 val color = if (estimated) amber else navy
                 // Direction beam: where the phone is facing on the drawing (degrees clockwise from its top).

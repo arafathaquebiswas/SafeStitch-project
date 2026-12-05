@@ -385,8 +385,8 @@ class ProductionValidationSuiteTest {
             )
             val capturedEntity = repo.getCapturedInspection(capturedId)!!
             reportService.setSelectedCheckpointId(capturedId, cpId)
-            val equipDetails = repo.resolveCapturedEquipmentDetails(capturedEntity, cpId, "Arafat Haque")
-            val capturedPdfFile = reportService.exportCapturedInspectionPdf(capturedEntity, equipDetails)
+            val equipDetails = repo.resolveCapturedEquipmentDetails(capturedEntity, cpId)
+            val capturedPdfFile = reportService.exportCapturedInspectionPdf(capturedEntity, equipDetails, exportedBy = "Arafat Haque")
 
             assertTrue("Captured inspection PDFBox A4 report must exist", capturedPdfFile.isFile && capturedPdfFile.length() > 500L)
             PDDocument.load(capturedPdfFile).use { doc ->
@@ -394,7 +394,7 @@ class ProductionValidationSuiteTest {
                 val text = PDFTextStripper().getText(doc)
                 assertTrue("PDF text must include equipment code EL-204", text.contains("EL-204"))
                 assertTrue("PDF text must include equipment name", text.contains("Main Distribution Panel"))
-                assertTrue("PDF text must include inspector name Arafat Haque", text.contains("Arafat Haque"))
+                assertTrue("PDF text must name Arafat Haque as the person who exported it", text.contains("Report exported by") && text.contains("Arafat Haque"))
                 assertTrue("PDF text must include status tag FAIL", text.contains("FAIL"))
             }
 

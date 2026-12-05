@@ -87,8 +87,15 @@ after-fix photo; an admin verifies.
   items, pass rate per building.
 - **History** with filters (status, result, period, location, inspector, type, text).
 - **Captured inspections:** camera photos with status tags (Needs review, Pass, Fail, Follow up)
-  exported as their own PDF. A fresh install includes sample records.
-- **SQL inspector (admin):** table statistics and read-only queries on the on-device database.
+  exported as their own PDF.
+  - A photo is linked to equipment only by an exact match: chosen by a person, the same photo file
+    used in an inspection, or a tag equal to one equipment code. Anything else shows "Not linked".
+  - A missing or unreadable photo file shows a red "PHOTO EVIDENCE MISSING / UNREADABLE" warning, and
+    no picture is put in its place.
+  - A fresh install has no sample records: the three invented sample rows were removed on 5 Dec 2026.
+    Rows already on a phone are kept, and they now show "Photo missing".
+- **SQL inspector (admin):** table statistics and read-only queries. Queries run on a separate connection
+  that SQLite opens read-only, with `query_only` on. Writable `PRAGMA`s, `ATTACH` and `VACUUM INTO` are refused.
 - **Optional sync** to the client's own server (section 8).
 
 Bottom navigation has four tabs: **Home, Inspect, Actions, History**. Admin tools, Settings,
@@ -172,7 +179,8 @@ update introduced.
 
 Release signing reads `~/.android-keystores/safestitch/signing.properties` and the password from the
 macOS Keychain item `SafeStitch-upload-keystore`, or from the `SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD`
-environment variable. Release builds never fall back to the debug key.
+environment variable. Release builds never fall back to the debug key. The build never creates a key,
+contains no password, and ignores any `storePassword` line in `signing.properties` (fixed 5 Dec 2026).
 
 **Testing setup.** Testing is done on the Android emulator (AVD `SafeStitch_Disposable_API36`),
 because the phone cannot be connected over USB. Live QR scanning works on the emulator with the
@@ -211,7 +219,7 @@ Diagrams are regenerated, not hand-edited, from `docs/project-diagrams-backup/ge
 
 | # | Issue | Where |
 |---|---|---|
-| 1 | **Hardcoded signing password.** When no upload key exists, the build creates one using a fallback password written in the build script, and saves that password in plain text in `signing.properties`. The current upload key (15 Nov 2026) was made this way. Decide whether to regenerate the key and remove this block before the first Play upload. | [app/build.gradle.kts](app/build.gradle.kts), `uploadKey` block |
+| 1 | **Upload key must be replaced (owner action).** The hardcoded password was removed from the build and from `create-upload-key.sh` on 5 Dec 2026, and plaintext passwords are no longer read. The key made on 15 Nov 2026 still uses the old password. That password is in pushed commit `ae57d7c`, and the key's `signing.properties` holds it in plain text. Until the owner replaces the key (README, *Replace the upload key made on 15 November 2026*), release builds stop with a clear message. | `~/.android-keystores/safestitch/` |
 | 2 | **Application ID not confirmed** (`com.safestitch.inspection`). | `app/build.gradle.kts`, `safeStitchApplicationId` |
 | 3 | **README out of date:** lists 5 equipment types and 2 roles (code has 10 and 4); its library versions do not match `libs.versions.toml`; its `cd` path says "SafeStitch project" instead of "SafeStitch-project". | [README.md](README.md) |
 | 4 | **Diagrams out of date:** the wireflow and ER diagrams show only Admin and Inspector, and the generated module and role diagrams in `docs/project-diagrams-backup/` still show the removed AI chat and voice note, and the ER diagram has 13 tables while the database now has 15 (hazard reports added in v5). | `docs/` |
@@ -235,18 +243,36 @@ QR codec with SafeStitch, which is copied from `app/` at build time. The full gu
 |---|---|
 | Normal user | No login. Navigate approved floors, scan labels, report a problem with a photo and floor pin, track it with a reference, suggest a blueprint |
 | Institution Administrator | Their institution only: submit and mark up blueprints, register equipment, inspect, handle incident reports and repairs, dashboard |
-| Platform Admin | Add Institution Administrators, Platform Admins and institutions; approve, request changes to or reject blueprints; revoke staff devices |
+| Platform Admin | Add Institution Administrators, Platform Admins and institutions; approve, request changes to or reject blueprints; reset a staff sign-in or revoke access |
 
 Exactly one Platform Admin is the **Head Admin**. The database enforces this with a unique index and
-triggers, and only `campus.py init` on the server creates it. Staff phones are authorized once with a
-one-time invitation, so the app has no login or logout screens.
+triggers, and only `campus.py init` on the server creates it. Staff sign in with a username and password
+(`navigator/service/accounts.py`) and sign out from the header, which shows their name and role. A new
+staff member chooses the username and password once with a one-time invitation from a Platform Admin; a
+Platform Admin resets a forgotten password the same way. Sessions are rows in `sessions` (SHA-256 of the
+cookie, 30 days), passwords are scrypt hashes, and 5 wrong passwords lock an account for 15 minutes.
+
+Live phone location moves the dot with the person's steps between fixes; each new fix only pulls the dot
+back inside its accuracy circle (`keepWithin` in `FloorPlan.kt`), because indoors a fix hardly changes.
 
 Blueprint requests move **Suggested → Pending → Approved**, or to **Changes requested** (then edited
 and resubmitted) or **Rejected**. Each decision is kept in `plan_reviews`. Incident reports move
 **Reported → Under review → Repair in progress → Resolved**.
 
-Tests: `bash gradlew :navigator:testDebugUnitTest :navigator:lintDebug` (6 JVM tests) and
-`python -m unittest test_campus` in `navigator/service` (8 workflow tests).
+Tests: `bash gradlew :navigator:testDebugUnitTest :navigator:lintDebug` (19 JVM tests, including the
+routing safety checks) and `python -m unittest test_campus` in `navigator/service` (17 workflow tests,
+including sign-in, sign-out, lockout, password reset and the upgrade of phones paired before sign-in).
+
+**Emergency routing (5 Dec 2026).**
+- Routes start only from a confirmed landmark, a walking estimate from one, or a phone fix of ±10 m or better.
+- The position must join a marked corridor within 3 m without crossing a wall on the drawing.
+- Routes follow marked corridors only.
+- An exit must be within 5 m of a corridor, with no wall in between.
+- Otherwise the app shows **Safe route unavailable** with the reason, never a straight line.
+
+Walls are read from dark pixels on the drawing. There is no data for restricted or closed areas: a
+corridor is closed only by removing it. **Not validated for real emergency use**: the app says so
+on the emergency screen.
 
 Open points:
 - Choose the service's final HTTPS address before printing QR labels, because every label contains it.

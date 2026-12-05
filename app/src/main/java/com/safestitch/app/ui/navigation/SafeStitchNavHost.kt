@@ -5,9 +5,15 @@ import com.safestitch.app.ui.hazard.HazardDetailScreen
 import com.safestitch.app.ui.hazard.HazardListScreen
 import com.safestitch.app.ui.hazard.HazardReportScreen
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -18,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -173,7 +180,7 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
             }
             composable<CheckpointFormRoute> { entry ->
                 val route = entry.toRoute<CheckpointFormRoute>()
-                CheckpointFormScreen(
+                Restricted(user, route, onBack = { nav.popBackStack() }) { CheckpointFormScreen(
                     container = container,
                     user = user,
                     scannedCode = route.code,
@@ -181,7 +188,7 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
                     onBack = { nav.popBackStack() },
                     onSaved = { nav.popBackStack() },
                     onInspectionReady = { id -> nav.navigate(InspectionRoute(id)) { popUpTo<CheckpointFormRoute> { inclusive = true } } },
-                )
+                ) }
             }
             composable<InspectionRoute> { entry ->
                 val route = entry.toRoute<InspectionRoute>()
@@ -231,7 +238,7 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
                 SettingsScreen(container = container, user = user, onBack = { nav.popBackStack() })
             }
             composable<AdminRoute> {
-                AdminScreen(
+                Restricted(user, AdminRoute, onBack = { nav.popBackStack() }) { AdminScreen(
                     onBack = { nav.popBackStack() },
                     onUsers = { nav.navigate(UsersRoute) },
                     onLocations = { nav.navigate(LocationsRoute()) },
@@ -240,25 +247,35 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
                     onEquipment = { switchTab(InspectRoute) },
                     onSqlDatabase = { nav.navigate(SqlDatabaseRoute) },
                     onBranding = { nav.navigate(ReportBrandingRoute) },
-                )
+                ) }
             }
-            composable<UsersRoute> { UsersScreen(container = container, admin = user, onBack = { nav.popBackStack() }) }
+            composable<UsersRoute> {
+                Restricted(user, UsersRoute, onBack = { nav.popBackStack() }) { UsersScreen(container = container, admin = user, onBack = { nav.popBackStack() }) }
+            }
             composable<LocationsRoute> { entry ->
                 val route = entry.toRoute<LocationsRoute>()
                 val level = LocationLevel.entries[route.level.coerceIn(0, LocationLevel.entries.lastIndex)]
-                LocationsScreen(
+                Restricted(user, route, onBack = { nav.popBackStack() }) { LocationsScreen(
                     container = container,
                     level = level,
                     parentId = route.parentId,
                     title = route.title,
                     onBack = { nav.popBackStack() },
                     onOpenChild = { childLevel, nodeId, nodeName -> nav.navigate(LocationsRoute(childLevel.ordinal, nodeId, nodeName)) },
-                )
+                ) }
             }
-            composable<ChecklistEditorRoute> { ChecklistEditorScreen(container = container, onBack = { nav.popBackStack() }) }
-            composable<SyncRoute> { SyncScreen(container = container, onBack = { nav.popBackStack() }) }
-            composable<SqlDatabaseRoute> { SqlDatabaseScreen(container = container, onBack = { nav.popBackStack() }) }
-            composable<ReportBrandingRoute> { ReportBrandingScreen(container = container, onBack = { nav.popBackStack() }) }
+            composable<ChecklistEditorRoute> {
+                Restricted(user, ChecklistEditorRoute, onBack = { nav.popBackStack() }) { ChecklistEditorScreen(container = container, onBack = { nav.popBackStack() }) }
+            }
+            composable<SyncRoute> {
+                Restricted(user, SyncRoute, onBack = { nav.popBackStack() }) { SyncScreen(container = container, onBack = { nav.popBackStack() }) }
+            }
+            composable<SqlDatabaseRoute> {
+                Restricted(user, SqlDatabaseRoute, onBack = { nav.popBackStack() }) { SqlDatabaseScreen(container = container, onBack = { nav.popBackStack() }) }
+            }
+            composable<ReportBrandingRoute> {
+                Restricted(user, ReportBrandingRoute, onBack = { nav.popBackStack() }) { ReportBrandingScreen(container = container, onBack = { nav.popBackStack() }) }
+            }
             composable<HazardReportRoute> { entry ->
                 HazardReportScreen(
                     container = container,
@@ -280,6 +297,26 @@ fun SafeStitchNavHost(container: AppContainer, user: UserEntity, modifier: Modif
             composable<HazardDetailRoute> { entry ->
                 HazardDetailScreen(container = container, user = user, hazardId = entry.toRoute<HazardDetailRoute>().hazardId, onBack = { nav.popBackStack() })
             }
+        }
+    }
+}
+
+/** Shows [content] only if [user]'s role may open [route] (see [RouteAccess]); otherwise says so. */
+@Composable
+private fun Restricted(user: UserEntity, route: Any, onBack: () -> Unit, content: @Composable () -> Unit) {
+    if (RouteAccess.allows(user.role, route)) {
+        content()
+    } else {
+        Column(
+            Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp).testTag("not-allowed"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Not available for your role", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "You are signed in as ${user.role.label}, and this screen is not part of that role. Ask an admin if you need it.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Button(onClick = onBack) { Text("Back") }
         }
     }
 }

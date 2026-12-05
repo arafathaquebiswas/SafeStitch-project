@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.safestitch.app.data.AuthState
+import com.safestitch.app.demo.DemoAccounts
 import com.safestitch.app.ui.auth.LoginScreen
 import com.safestitch.app.ui.auth.SetupAdminScreen
 import com.safestitch.app.ui.navigation.SafeStitchNavHost
@@ -39,8 +40,9 @@ class MainActivity : ComponentActivity() {
                         root.fillMaxSize().background(MaterialTheme.colorScheme.background),
                         contentAlignment = Alignment.Center,
                     ) { CircularProgressIndicator() }
-                    AuthState.NeedsSetup -> SetupAdminScreen(container.auth, root)
-                    AuthState.SignedOut -> LoginScreen(container.auth, root)
+                    // DemoAccounts shows a card only in debug builds; the release version is empty.
+                    AuthState.NeedsSetup -> SetupAdminScreen(container.auth, root) { DemoAccounts.SetupCard(container) }
+                    AuthState.SignedOut -> LoginScreen(container.auth, root) { DemoAccounts.SetupCard(container) }
                     // A new user gets a fresh navigation stack.
                     is AuthState.SignedIn -> key(state.user.id) { SafeStitchNavHost(container, state.user, root) }
                 }

@@ -98,6 +98,7 @@ class ReportService(
     suspend fun exportCapturedInspectionPdf(
         inspection: Inspection,
         equipmentDetails: CapturedEquipmentDetails? = null,
+        exportedBy: String? = null,
     ): File = withContext(Dispatchers.IO) {
         reportsDir.mkdirs()
         val resolvedEquipment = equipmentDetails ?: repository.resolveCapturedEquipmentDetails(
@@ -113,6 +114,7 @@ class ReportService(
                 outputFile = temp,
                 context = appContext,
                 equipmentDetails = resolvedEquipment,
+                exportedBy = exportedBy,
             )
             if (target.exists() && !target.delete()) throw IOException("Could not replace $name")
             if (!temp.renameTo(target)) throw IOException("Could not save $name")

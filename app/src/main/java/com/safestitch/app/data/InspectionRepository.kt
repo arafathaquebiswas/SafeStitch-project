@@ -21,6 +21,7 @@ import com.safestitch.app.domain.Priority
 import com.safestitch.app.domain.QrPayload
 import com.safestitch.app.domain.UserRole
 import com.safestitch.app.pdf.CapturedEquipmentDetails
+import com.safestitch.app.pdf.EquipmentLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -141,136 +142,96 @@ class InspectionRepository(
     fun observeAreaPaths(): Flow<List<AreaPath>> = locations.observeAreaPaths()
     suspend fun getAreaPaths(): List<AreaPath> = locations.getAreaPaths()
 
+    /** Absolute path of an inspection photo's file, as a captured record would store it. */
+    fun photoPathOf(photo: PhotoEntity): String = runCatching { photoStorage.file(photo.fileName).absolutePath }.getOrDefault("")
+
     /**
-     * Resolves the equipment context for a camera-captured [Inspection] record by checking:
-     * 1. An explicit [overrideCheckpointId] selected on the Inspection Details screen.
-     * 2. An exact photo or path match in an existing [InspectionWithDetails].
-     * 3. A matching checkpoint code in the inspection's tags or image file name, or the latest/first registered checkpoint.
-     * 4. Deterministic fallback details if no checkpoints are registered yet.
+     * The equipment a camera-captured [Inspection] record shows, using only exact matches (see
+     * [resolveEquipmentFromCatalog]). Returns [CapturedEquipmentDetails.notLinked] when there is none.
      */
     suspend fun resolveCapturedEquipmentDetails(
         inspection: Inspection,
         overrideCheckpointId: Long? = null,
-        activeInspectorName: String? = null,
-    ): CapturedEquipmentDetails {
-        val allCheckpoints = checkpoints.getAll()
-        val areaPaths = locations.getAreaPaths()
-        val allInspections = inspections.observeAll().first()
-        return resolveEquipmentFromCatalog(
-            inspection = inspection,
-            allCheckpoints = allCheckpoints,
-            areaPaths = areaPaths,
-            allInspections = allInspections,
-            overrideCheckpointId = overrideCheckpointId,
-            activeInspectorName = activeInspectorName,
-        )
-    }
+    ): CapturedEquipmentDetails = resolveEquipmentFromCatalog(
+        inspection = inspection,
+        allCheckpoints = checkpoints.getAll(),
+        areaPaths = locations.getAreaPaths(),
+        allInspections = inspections.observeAll().first(),
+        overrideCheckpointId = overrideCheckpointId,
+        photoPath = ::photoPathOf,
+    )
 
     companion object {
+        /**
+         * Links a captured photo to registered equipment only when one of these is true, in this order:
+         * 1. a person chose the equipment ([overrideCheckpointId], from the Inspection Details screen);
+         * 2. the very same photo file is evidence in an equipment inspection (that inspection's snapshot is used);
+         * 3. the record carries a tag equal to exactly one equipment code (`FE-101` or `EQUIP_FE-101`).
+         *
+         * Anything else is [CapturedEquipmentDetails.notLinked]. File names, words in the path, the most recent
+         * inspection and the first registered equipment are never used: they would attach evidence to the wrong
+         * equipment. No inspector is invented either: only a linked inspection's own inspector is reported.
+         */
         fun resolveEquipmentFromCatalog(
             inspection: Inspection,
             allCheckpoints: List<CheckpointEntity>,
             areaPaths: List<AreaPath>,
             allInspections: List<InspectionWithDetails>,
             overrideCheckpointId: Long? = null,
-            activeInspectorName: String? = null,
+            photoPath: (PhotoEntity) -> String = { "" },
         ): CapturedEquipmentDetails {
             val areaById = areaPaths.associateBy { it.areaId }
-            val fileName = File(inspection.imagePath).name
-            val lowerPath = inspection.imagePath.lowercase(Locale.ROOT)
-            val latestInspector = activeInspectorName?.takeIf { it.isNotBlank() }
-                ?: allInspections.firstOrNull { it.inspection.inspectorName.isNotBlank() }?.inspection?.inspectorName
-                ?: "Field Safety Inspector"
 
-            // 1. User-selected equipment override
+            // 1. Chosen by a person.
             if (overrideCheckpointId != null) {
-                val chosen = allCheckpoints.firstOrNull { it.id == overrideCheckpointId }
-                if (chosen != null) {
-                    val latestForCheckpoint = allInspections.firstOrNull { it.checkpoint.id == chosen.id }
-                    return buildCheckpointDetails(
-                        checkpoint = chosen,
-                        areaById = areaById,
-                        matchingInspection = latestForCheckpoint,
-                        inspectorFallback = latestInspector,
-                        autoLinked = false,
+                allCheckpoints.firstOrNull { it.id == overrideCheckpointId }?.let { chosen ->
+                    return checkpointDetails(chosen, areaById, EquipmentLink.SELECTED)
+                }
+            }
+
+            // 2. The same photo file is evidence in an equipment inspection.
+            val path = inspection.imagePath.trim()
+            if (path.isNotEmpty()) {
+                val owner = allInspections.firstOrNull { details ->
+                    details.inspection.imagePath == path || details.photos.any { photoPath(it) == path }
+                }
+                if (owner != null) {
+                    val location = listOf(owner.inspection.siteName, owner.checkpoint.area)
+                        .map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" · ")
+                    return CapturedEquipmentDetails(
+                        equipmentName = owner.equipmentName.ifBlank { owner.checkpoint.name },
+                        equipmentCode = owner.equipmentCode.ifBlank { owner.checkpoint.code },
+                        equipmentCategory = owner.equipmentType.label,
+                        locationPath = location.ifBlank { CapturedEquipmentDetails.NOT_RECORDED },
+                        inspectorName = owner.inspection.inspectorName.trim().ifBlank { null },
+                        checkpointId = owner.checkpoint.id,
+                        link = EquipmentLink.SAME_PHOTO,
                     )
                 }
             }
 
-            // 2. Direct photo match in an existing equipment inspection
-            val matchedInspection = allInspections.firstOrNull { details ->
-                details.inspection.imagePath.equals(inspection.imagePath, ignoreCase = true) ||
-                    (fileName.isNotBlank() && details.photos.any { it.fileName.equals(fileName, ignoreCase = true) })
+            // 3. Tagged with exactly one equipment code.
+            val tags = inspection.normalizedTags.map { it.uppercase(Locale.ROOT) }.toSet()
+            val tagged = allCheckpoints.filter { cp ->
+                val code = Inspection.normalizeTag(cp.code)
+                code.isNotEmpty() && (code in tags || "EQUIP_$code" in tags)
             }
-            if (matchedInspection != null) {
-                return buildCheckpointDetails(
-                    checkpoint = matchedInspection.checkpoint,
-                    areaById = areaById,
-                    matchingInspection = matchedInspection,
-                    inspectorFallback = latestInspector,
-                    autoLinked = true,
-                )
-            }
+            if (tagged.size == 1) return checkpointDetails(tagged.single(), areaById, EquipmentLink.CODE_TAG)
 
-            // 3. Tag or filename match against registered checkpoints
-            val tagOrFileCheckpoint = allCheckpoints.firstOrNull { cp ->
-                val normCode = Inspection.normalizeTag(cp.code)
-                inspection.normalizedTags.any { tag ->
-                    tag.equals(cp.code, ignoreCase = true) ||
-                        tag.equals(normCode, ignoreCase = true) ||
-                        tag.equals("EQUIP_$normCode", ignoreCase = true)
-                } || lowerPath.contains(cp.code.lowercase(Locale.ROOT))
-            } ?: when {
-                lowerPath.contains("fe12") || lowerPath.contains("fire") ->
-                    allCheckpoints.firstOrNull { it.type == CheckpointType.FIRE_SAFETY }
-                lowerPath.contains("ep04") || lowerPath.contains("electrical") ->
-                    allCheckpoints.firstOrNull { it.type == CheckpointType.ELECTRICAL }
-                lowerPath.contains("mg09") || lowerPath.contains("guard") || lowerPath.contains("sewing") ->
-                    allCheckpoints.firstOrNull { it.type == CheckpointType.SEWING_LINE }
-                else -> null
-            } ?: allInspections.firstOrNull()?.checkpoint ?: allCheckpoints.firstOrNull()
-
-            if (tagOrFileCheckpoint != null) {
-                val latestForCheckpoint = allInspections.firstOrNull { it.checkpoint.id == tagOrFileCheckpoint.id }
-                return buildCheckpointDetails(
-                    checkpoint = tagOrFileCheckpoint,
-                    areaById = areaById,
-                    matchingInspection = latestForCheckpoint,
-                    inspectorFallback = latestInspector,
-                    autoLinked = true,
-                )
-            }
-
-            return CapturedEquipmentDetails.fromInspectionFallback(inspection, latestInspector)
+            return CapturedEquipmentDetails.notLinked()
         }
 
-        private fun buildCheckpointDetails(
-            checkpoint: CheckpointEntity,
-            areaById: Map<Long, AreaPath>,
-            matchingInspection: InspectionWithDetails?,
-            inspectorFallback: String,
-            autoLinked: Boolean,
-        ): CapturedEquipmentDetails {
-            val hierarchyLabel = checkpoint.areaId?.let { areaById[it]?.label }.orEmpty()
-            val location = listOf(
-                matchingInspection?.inspection?.siteName.orEmpty().ifBlank { hierarchyLabel },
-                checkpoint.area,
-            ).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" · ")
-                .ifBlank { "Main Factory › Production Floor" }
-
-            val name = matchingInspection?.equipmentName?.takeIf { it.isNotBlank() } ?: checkpoint.name
-            val code = matchingInspection?.equipmentCode?.takeIf { it.isNotBlank() } ?: checkpoint.code
-            val category = (matchingInspection?.equipmentType ?: checkpoint.type).label
-            val inspector = matchingInspection?.inspection?.inspectorName?.takeIf { it.isNotBlank() } ?: inspectorFallback
-
+        private fun checkpointDetails(checkpoint: CheckpointEntity, areaById: Map<Long, AreaPath>, link: EquipmentLink): CapturedEquipmentDetails {
+            val location = listOf(checkpoint.areaId?.let { areaById[it]?.label }.orEmpty(), checkpoint.area)
+                .map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" · ")
             return CapturedEquipmentDetails(
-                equipmentName = name,
-                equipmentCode = code,
-                equipmentCategory = category,
-                locationPath = location,
-                inspectorName = inspector,
+                equipmentName = checkpoint.name,
+                equipmentCode = checkpoint.code,
+                equipmentCategory = checkpoint.type.label,
+                locationPath = location.ifBlank { CapturedEquipmentDetails.NOT_RECORDED },
+                inspectorName = null,
                 checkpointId = checkpoint.id,
-                autoLinked = autoLinked,
+                link = link,
             )
         }
     }

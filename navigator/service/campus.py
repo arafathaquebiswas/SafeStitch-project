@@ -7,9 +7,10 @@ from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, flash, g, make_response, redirect, render_template, request, session, url_for
+from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
 from werkzeug.exceptions import HTTPException
 
+from accounts import accounts, signed_in_staff
 from common import (campus_id, db, digest, field, institutions, one, operation, require, rows, show_date, show_time,
                     staff_role, token)
 from maps import maps
@@ -24,10 +25,26 @@ def database(path):
         connection.executescript(Path(__file__).with_name("schema.sql").read_text())
         connection.execute("PRAGMA journal_mode=WAL")
         with connection:
+            add_sign_in(connection)
             connection.execute("INSERT OR IGNORE INTO config VALUES ('session',?)", (secrets.token_hex(40),))
         return connection.execute("SELECT value FROM config WHERE name='session'").fetchone()[0]
     finally:
         connection.close()
+
+
+def add_sign_in(con):
+    """Upgrades a database made before staff sign-in: adds the sign-in columns, and keeps every phone that was
+    paired with an invitation signed in by turning its device credential into a session."""
+    columns = {row[1] for row in con.execute("PRAGMA table_info(staff)")}
+    for name, kind in (("username", "TEXT COLLATE NOCASE"), ("password", "TEXT"),
+                       ("failed", "INTEGER NOT NULL DEFAULT 0"), ("locked", "INTEGER NOT NULL DEFAULT 0")):
+        if name not in columns:
+            con.execute("ALTER TABLE staff ADD COLUMN " + name + " " + kind)
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS staff_username ON staff(username)")
+    moment = int(time.time())
+    con.execute("INSERT OR IGNORE INTO sessions(token,staff,created,expires) SELECT credential,id,?,? FROM staff"
+                " WHERE credential IS NOT NULL AND revoked=0", (moment, moment + 365 * 86400))
+    con.execute("UPDATE staff SET credential=NULL WHERE credential IS NOT NULL")
 
 
 def initialize_head(path, name, institution, recover=False):
@@ -40,8 +57,10 @@ def initialize_head(path, name, institution, recover=False):
         if recover:
             if not head:
                 raise ValueError("Initialize the Head Admin first.")
-            con.execute("UPDATE staff SET invitation=?,expires=?,credential=NULL WHERE id=?",
+            # A lost phone or forgotten password: the old password and every session stop working.
+            con.execute("UPDATE staff SET invitation=?,expires=?,password=NULL,failed=0,locked=0 WHERE id=?",
                         (digest(invitation), expiry, head[0]))
+            con.execute("DELETE FROM sessions WHERE staff=?", (head[0],))
         else:
             if head:
                 raise ValueError("This service already has a Head Admin.")
@@ -62,6 +81,7 @@ def app_for(path, public_url):
                       SESSION_COOKIE_NAME="campus_visit", SESSION_COOKIE_HTTPONLY=True,
                       SESSION_COOKIE_SECURE=parsed.scheme == "https", SESSION_COOKIE_SAMESITE="Strict",
                       MAX_CONTENT_LENGTH=16 * 1024 * 1024)
+    app.register_blueprint(accounts)
     app.register_blueprint(maps)
     app.register_blueprint(safety)
     app.add_template_filter(show_time, "local_time")
@@ -75,8 +95,7 @@ def app_for(path, public_url):
 
     @app.before_request
     def identify():
-        credential = request.cookies.get("campus_device", "")
-        g.staff = one("SELECT * FROM staff WHERE credential=? AND revoked=0", (digest(credential),)) if credential else None
+        g.staff = signed_in_staff()
         if "csrf" not in session:
             session["csrf"] = token()
         if request.method == "POST" and not secrets.compare_digest(request.form.get("csrf", "").encode(), session["csrf"].encode()):
@@ -111,29 +130,15 @@ def app_for(path, public_url):
     def home():
         return render_template("home.html")
 
-    @app.route("/device", methods=["GET", "POST"])
-    def pair():
-        if request.method == "GET":
-            return render_template("device.html")
-        if g.staff:
-            abort(409, "This device is already authorized.")
-        invitation = digest(field("invitation", 100))
-        secret = token()
-        with db():
-            result = db().execute("UPDATE staff SET credential=?, invitation=NULL, expires=NULL WHERE invitation=? AND expires>=? AND revoked=0",
-                                  (digest(secret), invitation, int(time.time())))
-            if result.rowcount != 1:
-                abort(403, "That invitation has expired or already been used.")
-        session["csrf"] = token()
-        response = make_response(redirect(url_for("home"), 303))
-        response.set_cookie("campus_device", secret, max_age=3600*24*365,
-                            httponly=True, secure=app.config["SESSION_COOKIE_SECURE"], samesite="Strict")
-        return response
+    @app.get("/device")
+    def device():
+        # Staff used to authorize a phone here; they now sign in.
+        return redirect(url_for("accounts.signin"))
 
     @app.route("/staff", methods=["GET", "POST"])
     @staff_role("platform")
     def staff():
-        code = None
+        code = invited = None
         if request.method == "POST":
             name, action = field("name", 100), field("action")
             with db():
@@ -147,21 +152,42 @@ def app_for(path, public_url):
                 if one("SELECT id FROM staff WHERE issued_operation=?", (op,)):
                     flash("This invitation was already issued.")
                     return redirect(url_for("staff"), 303)
-                code = token()
+                code, invited = token(), name
                 db().execute("INSERT INTO staff(name,role,campus,invitation,expires,issued_operation) VALUES(?,?,?,?,?,?)",
                              (name, action, campus, digest(code), int(time.time()) + 86400, op))
+        return staff_page(code, invited)
+
+    def staff_page(code=None, invited=None):
         people = rows("SELECT s.*,i.name AS school FROM staff s LEFT JOIN institutions i ON i.id=s.campus ORDER BY head DESC,s.id")
-        return render_template("staff.html", people=people, code=code)
+        return render_template("staff.html", people=people, code=code, invited=invited)
+
+    def other_staff(person, refusal):
+        member = require("SELECT * FROM staff WHERE id=?", (person,))
+        if member["head"] or member["id"] == g.staff["id"] or member["revoked"]:
+            abort(403, refusal)
+        return member
+
+    @app.post("/staff/<int:person>/reset")
+    @staff_role("platform")
+    def reset(person):
+        """A forgotten password: the old one and every session stop working, and a new invitation lets the
+        person choose a new password."""
+        member = other_staff(person, "This sign-in cannot be reset here.")
+        code = token()
+        with db():
+            db().execute("UPDATE staff SET password=NULL,invitation=?,expires=?,failed=0,locked=0 WHERE id=?",
+                         (digest(code), int(time.time()) + 86400, person))
+            db().execute("DELETE FROM sessions WHERE staff=?", (person,))
+        return staff_page(code, member["name"])
 
     @app.post("/staff/<int:person>/revoke")
     @staff_role("platform")
     def revoke(person):
-        member = require("SELECT * FROM staff WHERE id=?", (person,))
-        if member["head"] or member["id"] == g.staff["id"]:
-            abort(403, "This staff device cannot be revoked here.")
+        other_staff(person, "This staff member's access cannot be revoked here.")
         with db():
             db().execute("UPDATE staff SET revoked=1, invitation=NULL,credential=NULL WHERE id=?", (person,))
-        flash("Device authorization revoked.")
+            db().execute("DELETE FROM sessions WHERE staff=?", (person,))
+        flash("Access revoked. That person is signed out everywhere and can no longer sign in.")
         return redirect(url_for("staff"), 303)
 
     return app
@@ -199,6 +225,7 @@ def main():
         except (ValueError, OSError) as exc:
             parser.error(str(exc))
         print("Head Admin invitation written to the private file. It expires in 24 hours.")
+        print("In the app: Campus safety > Staff sign in > Activate with an invitation; enter it and choose a username and password.")
 
 
 if __name__ == "__main__":

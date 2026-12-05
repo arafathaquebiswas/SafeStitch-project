@@ -30,6 +30,27 @@ val appVersionName: String = versionProps.getProperty("versionName")?.trim()
     ?: throw GradleException("version.properties: versionName must look like 1.0.0.")
 
 // =============================================================================
+//  Demo accounts for testing on a phone (debug builds only)
+// =============================================================================
+//  scripts/make-demo-accounts.sh writes ../demo-accounts.local.properties (ignored by
+//  Git) with four random passwords. Only the debug build type reads them, into its own
+//  BuildConfig; the code that uses them lives in src/debug. Release builds get neither.
+//  Without the file the debug build still works and simply has no demo accounts.
+val demoAccountRoles = listOf("admin", "inspector", "security", "employee")
+val demoAccountsFile: File = rootProject.file("demo-accounts.local.properties")
+val demoPasswords: Map<String, String> = run {
+    val props = Properties()
+    if (demoAccountsFile.isFile) demoAccountsFile.reader().use { props.load(it) }
+    demoAccountRoles.associateWith { role ->
+        val value = props.getProperty("demo.$role.password")?.trim().orEmpty()
+        if (value.isNotEmpty() && !Regex("[A-Za-z0-9._-]{8,64}").matches(value)) {
+            throw GradleException("$demoAccountsFile: demo.$role.password must be 8-64 letters, digits, dots, dashes or underscores.")
+        }
+        value
+    }
+}
+
+// =============================================================================
 //  Release signing (Google Play upload key)
 // =============================================================================
 //  Nothing secret is stored in this project. Gradle reads:
@@ -39,7 +60,8 @@ val appVersionName: String = versionProps.getProperty("versionName")?.trim()
 //    2. The keystore password from the macOS Keychain item named in that file,
 //       or from the SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD environment variable.
 //  If any piece is missing, debug builds still work and every release-packaging
-//  task fails with a message that says exactly what is missing.
+//  task fails with a message that says exactly what is missing. The build never
+//  creates a key and never contains or reads a password written in a file.
 class UploadKey(val storeFile: File, val keyAlias: String, val password: String)
 
 val signingPropertiesFile: File = File(
@@ -60,59 +82,6 @@ fun readKeychainPassword(service: String, account: String): String? {
 var releaseSigningProblem: String? = null
 val uploadKey: UploadKey? = run {
     if (!signingPropertiesFile.isFile) {
-        runCatching {
-            val keyDir = signingPropertiesFile.parentFile
-            keyDir.mkdirs()
-            val ksFile = File(keyDir, "safestitch-upload.jks")
-            val certPem = File(keyDir, "safestitch-upload-certificate.pem")
-            val alias = "safestitch-upload"
-            val defaultPass = System.getenv("SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD")?.takeIf { it.length >= 12 }
-                ?: "SafeStitchUploadKey2026!"
-            val keytoolBin = File(System.getProperty("java.home"), "bin/keytool").takeIf { it.canExecute() }?.absolutePath
-                ?: "keytool"
-            if (!ksFile.isFile) {
-                ProcessBuilder(
-                    keytoolBin, "-genkeypair",
-                    "-keystore", ksFile.absolutePath,
-                    "-storetype", "PKCS12",
-                    "-alias", alias,
-                    "-keyalg", "RSA",
-                    "-keysize", "4096",
-                    "-sigalg", "SHA256withRSA",
-                    "-validity", "10000",
-                    "-dname", "CN=SafeStitch, O=SafeStitch Inspection, C=BD",
-                    "-storepass", defaultPass,
-                    "-keypass", defaultPass,
-                ).redirectErrorStream(true).start().waitFor()
-            }
-            if (ksFile.isFile && !certPem.isFile) {
-                ProcessBuilder(
-                    keytoolBin, "-exportcert", "-rfc",
-                    "-keystore", ksFile.absolutePath,
-                    "-storetype", "PKCS12",
-                    "-alias", alias,
-                    "-storepass", defaultPass,
-                    "-file", certPem.absolutePath,
-                ).redirectErrorStream(true).start().waitFor()
-            }
-            val certOut = ProcessBuilder(
-                keytoolBin, "-printcert", "-file", certPem.absolutePath,
-            ).redirectErrorStream(true).start().inputStream.bufferedReader().readText()
-            val sha256 = Regex("""SHA256:\s*([0-9A-F:]+)""").find(certOut)?.groupValues?.get(1).orEmpty()
-            signingPropertiesFile.writeText(
-                """
-                # SafeStitch release signing settings, read by app/build.gradle.kts.
-                storeFile=${ksFile.absolutePath}
-                keyAlias=$alias
-                storePassword=$defaultPass
-                keychainService=SafeStitch-upload-keystore
-                keychainAccount=safestitch-upload
-                certificateSha256=$sha256
-                """.trimIndent() + "\n",
-            )
-        }
-    }
-    if (!signingPropertiesFile.isFile) {
         releaseSigningProblem = "Release signing is not set up: '$signingPropertiesFile' does not exist. " +
             "Create the upload key by running ./scripts/create-upload-key.sh in Terminal " +
             "(README -> 'Create your upload key')."
@@ -132,13 +101,18 @@ val uploadKey: UploadKey? = run {
     }
     val service = props.getProperty("keychainService")?.trim() ?: "SafeStitch-upload-keystore"
     val account = props.getProperty("keychainAccount")?.trim() ?: "safestitch-upload"
+    // A password written in a file is not read: it would sit in plain text next to the key it unlocks.
+    if (props.getProperty("storePassword") != null) {
+        logger.warn("Ignoring the storePassword line in '$signingPropertiesFile'. Keep the upload-key password " +
+            "in the macOS Keychain (or the SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD environment variable) and delete that line.")
+    }
     val password = System.getenv("SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD")?.ifEmpty { null }
-        ?: props.getProperty("storePassword")?.trim()?.ifEmpty { null }
         ?: readKeychainPassword(service, account)
     if (password == null) {
         releaseSigningProblem = "Could not read the upload-key password. Expected a macOS Keychain item " +
             "named '$service' (account '$account') or the SAFESTITCH_UPLOAD_KEYSTORE_PASSWORD environment " +
-            "variable. See README -> 'Release signing troubleshooting'."
+            "variable. A storePassword line in signing.properties is no longer used. " +
+            "See README -> 'Release signing troubleshooting'."
         return@run null
     }
     UploadKey(storeFile, alias, password)
@@ -207,6 +181,10 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             signingConfig = signingConfigs.getByName("debugConfig")
+            // Debug-only demo account passwords (empty when the local file is missing). Never in release.
+            demoPasswords.forEach { (role, password) ->
+                buildConfigField("String", "DEMO_PASSWORD_${role.uppercase()}", "\"$password\"")
+            }
         }
         release {
             isMinifyEnabled = true

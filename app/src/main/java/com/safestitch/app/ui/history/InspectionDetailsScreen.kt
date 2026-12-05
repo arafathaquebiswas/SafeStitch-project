@@ -5,7 +5,6 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -61,13 +60,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -75,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -88,6 +84,7 @@ import com.safestitch.app.data.db.CheckpointEntity
 import com.safestitch.app.data.db.Inspection
 import com.safestitch.app.pdf.CapturedEquipmentDetails
 import com.safestitch.app.pdf.PdfInfo
+import com.safestitch.app.pdf.PhotoEvidence
 import com.safestitch.app.pdf.ReportService
 import com.safestitch.app.ui.components.BackButton
 import com.safestitch.app.ui.components.StatusChip
@@ -112,13 +109,16 @@ data class DecodedFullImage(
     val heightPx: Int,
     val sizeBytes: Long,
     val existsOnDisk: Boolean,
+    /** Null while the file is still being checked. */
+    val evidence: PhotoEvidence? = null,
 )
 
 class InspectionDetailsViewModel(
     private val inspectionId: Long,
     private val repository: InspectionRepository,
     private val reportService: ReportService? = null,
-    private val activeInspectorName: String? = null,
+    /** The signed-in person; printed in the PDF as the person who exported it, never as the photographer. */
+    private val exportedBy: String? = null,
 ) : ViewModel() {
     val inspection: StateFlow<Inspection?> = repository
         .observeCapturedInspection(inspectionId)
@@ -140,13 +140,7 @@ class InspectionDetailsViewModel(
         selectedCheckpointId,
     ) { current, allCheckpoints, areaPaths, allInspections, overrideId ->
         if (current == null) {
-            CapturedEquipmentDetails(
-                equipmentName = "Factory Floor Safety Checkpoint",
-                equipmentCode = "SS-CAP-$inspectionId",
-                equipmentCategory = "General safety",
-                locationPath = "Main Factory › Production Floor",
-                inspectorName = activeInspectorName ?: "Field Safety Inspector",
-            )
+            CapturedEquipmentDetails.notLinked()
         } else {
             InspectionRepository.resolveEquipmentFromCatalog(
                 inspection = current,
@@ -154,19 +148,13 @@ class InspectionDetailsViewModel(
                 areaPaths = areaPaths,
                 allInspections = allInspections,
                 overrideCheckpointId = overrideId,
-                activeInspectorName = activeInspectorName,
+                photoPath = repository::photoPathOf,
             )
         }
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
-        CapturedEquipmentDetails(
-            equipmentName = "Factory Floor Safety Checkpoint",
-            equipmentCode = "SS-CAP-$inspectionId",
-            equipmentCategory = "General safety",
-            locationPath = "Main Factory › Production Floor",
-            inspectorName = activeInspectorName ?: "Field Safety Inspector",
-        ),
+        CapturedEquipmentDetails.notLinked(),
     )
 
     val customTagInput: MutableStateFlow<String> = MutableStateFlow("")
@@ -214,13 +202,19 @@ class InspectionDetailsViewModel(
                 val file = service.exportCapturedInspectionPdf(
                     inspection = current,
                     equipmentDetails = currentEquipment,
+                    exportedBy = exportedBy,
                 )
+                val evidence = withContext(Dispatchers.IO) { PhotoEvidence.of(File(current.imagePath)) }
                 exportedPdfFile.value = file
                 exportedPdfInfo.value = runCatching { service.inspect(file) }.getOrNull()
                 pdfPreviewBitmap.value = runCatching {
                     service.renderPage(file, 0, PDF_PREVIEW_WIDTH_PX).asImageBitmap()
                 }.getOrNull()
-                statusMessage.value = "Exported branded PDF (${currentEquipment.equipmentCode}): ${file.name}"
+                statusMessage.value = when (evidence) {
+                    PhotoEvidence.PRESENT -> "Exported PDF (${currentEquipment.equipmentCode}): ${file.name}"
+                    PhotoEvidence.MISSING -> "Exported PDF without a photo: the photo file is missing, and the PDF says so."
+                    PhotoEvidence.UNREADABLE -> "Exported PDF without a photo: the photo file can't be read, and the PDF says so."
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -297,13 +291,13 @@ fun InspectionDetailsScreen(
     inspectionId: Long,
     onBack: () -> Unit,
 ) {
-    val activeInspector = container.auth.currentUser?.displayName
+    val signedInName = container.auth.currentUser?.displayName
     val vm = viewModel(key = "inspection-details-$inspectionId") {
         InspectionDetailsViewModel(
             inspectionId = inspectionId,
             repository = container.repository,
             reportService = container.reportService,
-            activeInspectorName = activeInspector,
+            exportedBy = signedInName,
         )
     }
     val item by vm.inspection.collectAsStateWithLifecycle()
@@ -436,10 +430,11 @@ fun InspectionDetailsScreen(
                 if (!file.isFile) {
                     DecodedFullImage(
                         bitmap = null,
-                        widthPx = 1920,
-                        heightPx = 1080,
+                        widthPx = 0,
+                        heightPx = 0,
                         sizeBytes = 0L,
                         existsOnDisk = false,
+                        evidence = PhotoEvidence.MISSING,
                     )
                 } else {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -447,10 +442,15 @@ fun InspectionDetailsScreen(
                     val bmp = ImageUtils.decodeSampled(file, 2048)?.asImageBitmap()
                     DecodedFullImage(
                         bitmap = bmp,
-                        widthPx = bounds.outWidth.takeIf { it > 0 } ?: (bmp?.width ?: 0),
-                        heightPx = bounds.outHeight.takeIf { it > 0 } ?: (bmp?.height ?: 0),
+                        widthPx = if (bmp != null) bounds.outWidth.takeIf { it > 0 } ?: bmp.width else 0,
+                        heightPx = if (bmp != null) bounds.outHeight.takeIf { it > 0 } ?: bmp.height else 0,
                         sizeBytes = file.length(),
                         existsOnDisk = true,
+                        evidence = when {
+                            bmp != null -> PhotoEvidence.PRESENT
+                            file.length() <= 0L -> PhotoEvidence.MISSING
+                            else -> PhotoEvidence.UNREADABLE
+                        },
                     )
                 }
             }
@@ -497,9 +497,18 @@ fun InspectionDetailsScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         StatusChip(
-                            text = if (selectedCheckpointId == null) "Auto-linked" else "Selected",
-                            color = MaterialTheme.colorScheme.primary,
+                            text = equipmentDetails.link.shortLabel,
+                            color = if (equipmentDetails.isLinked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                             modifier = Modifier.testTag("details-equipment-link-mode"),
+                        )
+                    }
+                    if (!equipmentDetails.isLinked) {
+                        Text(
+                            text = "This photo is not linked to any equipment. Nothing is guessed from the file name: " +
+                                "choose the equipment it shows below, or tag the record with the equipment's exact code.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("details-equipment-not-linked"),
                         )
                     }
 
@@ -524,8 +533,13 @@ fun InspectionDetailsScreen(
                         valueTestTag = "details-equipment-location",
                     )
                     DetailRow(
+                        label = "Linked by",
+                        value = equipmentDetails.link.label,
+                        valueTestTag = "details-equipment-link-source",
+                    )
+                    DetailRow(
                         label = "Inspector",
-                        value = equipmentDetails.inspectorName,
+                        value = equipmentDetails.inspectorName ?: "Not recorded for this photo",
                         valueTestTag = "details-equipment-inspector",
                     )
 
@@ -545,7 +559,7 @@ fun InspectionDetailsScreen(
                             FilterChip(
                                 selected = selectedCheckpointId == null,
                                 onClick = { vm.selectEquipment(null) },
-                                label = { Text("Auto-link") },
+                                label = { Text("Exact matches only") },
                                 modifier = Modifier.testTag("details-select-equipment-auto"),
                             )
                             checkpoints.forEach { cp ->
@@ -597,16 +611,19 @@ fun InspectionDetailsScreen(
                         value = if (decoded.widthPx > 0 && decoded.heightPx > 0) {
                             "${decoded.widthPx} × ${decoded.heightPx} px"
                         } else {
-                            "Full resolution"
+                            "—"
                         },
                         valueTestTag = "details-resolution",
                     )
                     DetailRow(
                         label = "File size",
-                        value = if (decoded.existsOnDisk && decoded.sizeBytes > 0L) {
-                            String.format(Locale.US, "%.1f KB (%d bytes)", decoded.sizeBytes / 1024.0, decoded.sizeBytes)
-                        } else {
-                            "Seeded sample inspection photo"
+                        value = when (decoded.evidence) {
+                            null -> "Checking…"
+                            PhotoEvidence.MISSING -> "File missing on this device"
+                            PhotoEvidence.UNREADABLE ->
+                                String.format(Locale.US, "%d bytes, not a readable image", decoded.sizeBytes)
+                            PhotoEvidence.PRESENT ->
+                                String.format(Locale.US, "%.1f KB (%d bytes)", decoded.sizeBytes / 1024.0, decoded.sizeBytes)
                         },
                         valueTestTag = "details-file-size",
                     )
@@ -746,7 +763,11 @@ fun InspectionDetailsScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "Exports the high-resolution image, inspection timestamp, equipment details (${equipmentDetails.equipmentCode}), and status tags into a branded A4 PDF.",
+                                text = if (decoded.evidence == PhotoEvidence.MISSING || decoded.evidence == PhotoEvidence.UNREADABLE) {
+                                    "The photo is not available, so the PDF will contain no picture and a clear \"photo evidence missing\" warning."
+                                } else {
+                                    "Exports the photo, capture time, equipment details (${equipmentDetails.equipmentCode}) and status tags into a branded A4 PDF."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1012,18 +1033,14 @@ private fun ZoomableFullResolutionImageCard(
                                 translationY = offsetY,
                             ),
                     )
-                } else {
-                    SampleInspectionCanvasPreview(
+                } else if (decoded.evidence == PhotoEvidence.MISSING || decoded.evidence == PhotoEvidence.UNREADABLE) {
+                    MissingPhotoEvidence(
                         inspection = inspection,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer(
-                                scaleX = scale,
-                                scaleY = scale,
-                                translationX = offsetX,
-                                translationY = offsetY,
-                            ),
+                        evidence = decoded.evidence,
+                        modifier = Modifier.fillMaxSize(),
                     )
+                } else {
+                    CircularProgressIndicator(color = Color.White)
                 }
             }
 
@@ -1036,73 +1053,48 @@ private fun ZoomableFullResolutionImageCard(
     }
 }
 
+/**
+ * Shown instead of a photo when the file is missing or unreadable. It is a warning, not a picture: nothing that
+ * could be mistaken for evidence is drawn.
+ */
 @Composable
-private fun SampleInspectionCanvasPreview(
+private fun MissingPhotoEvidence(
     inspection: Inspection,
+    evidence: PhotoEvidence,
     modifier: Modifier = Modifier,
 ) {
-    val accent = statusTagColor(inspection.normalizedTags.firstOrNull() ?: Inspection.TAG_NEEDS_REVIEW)
     val fileName = File(inspection.imagePath).name.ifBlank { inspection.imagePath }
-
-    Box(
-        modifier = modifier,
-        contentAlignment = Alignment.Center,
+    Column(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.errorContainer)
+            .padding(20.dp)
+            .testTag("details-photo-missing"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            drawRect(color = Color(0xFF10201E))
-            val step = w / 8f
-            for (i in 1..7) {
-                drawLine(
-                    color = Color.White.copy(alpha = 0.06f),
-                    start = Offset(step * i, 0f),
-                    end = Offset(step * i, h),
-                    strokeWidth = 1.dp.toPx(),
-                )
-            }
-            val frameWidth = w * 0.72f
-            val frameHeight = h * 0.64f
-            val left = (w - frameWidth) / 2f
-            val top = (h - frameHeight) / 2f
-            drawRoundRect(
-                color = accent.copy(alpha = 0.85f),
-                topLeft = Offset(left, top),
-                size = Size(frameWidth, frameHeight),
-                cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
-                style = Stroke(width = 2.5.dp.toPx()),
-            )
-            drawCircle(
-                color = accent.copy(alpha = 0.25f),
-                radius = minOf(frameWidth, frameHeight) * 0.28f,
-                center = Offset(w / 2f, h / 2f),
-            )
-        }
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(20.dp),
-        ) {
-            Icon(
-                painterResource(R.drawable.ic_photo_camera),
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(40.dp),
-            )
-            Text(
-                text = fileName,
-                color = Color.White,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "1920 × 1080 px · Captured ${formatDateTime(inspection.timestamp)}",
-                color = Color.White.copy(alpha = 0.78f),
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
+        Text(
+            text = if (evidence == PhotoEvidence.UNREADABLE) "Photo evidence unreadable" else "Photo evidence missing",
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = if (evidence == PhotoEvidence.UNREADABLE) {
+                "A file exists at the recorded path, but it is not a readable image."
+            } else {
+                "The photo file for this record is not on this device."
+            } + " No picture is shown in its place, and exported PDFs say the photo is missing.",
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = fileName,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

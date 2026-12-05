@@ -48,8 +48,10 @@ private val sample = FloorPlan(
         Place(5, "Seminar room", PlanPoint(745.0, 472.0)),
         Place(6, "Library", PlanPoint(745.0, 171.0)),
         Place(7, "Example fire exit", PlanPoint(922.0, 316.0), PlaceKind.FireExit),
+        // Routes end on marked corridors, so the corridor runs to the exit door itself.
+        Place(8, "East exit door", PlanPoint(905.0, 316.0)),
     ),
-    corridors = listOf(Corridor(1, 2), Corridor(2, 3), Corridor(2, 4), Corridor(4, 5), Corridor(4, 6)),
+    corridors = listOf(Corridor(1, 2), Corridor(2, 3), Corridor(2, 4), Corridor(4, 5), Corridor(4, 6), Corridor(4, 8)),
     alignment = Alignment(PlanPoint(110.0, 316.0), 28.0, 0.0),
     building = "Example campus",
     level = "Ground floor",

@@ -37,9 +37,9 @@ import com.safestitch.app.R
 import com.safestitch.app.data.AuthRepository
 import kotlinx.coroutines.launch
 
-/** First launch: the first person creates the admin account. */
+/** First launch: the first person creates the admin account. [footer] is shown below the form (debug builds use it). */
 @Composable
-fun SetupAdminScreen(auth: AuthRepository, modifier: Modifier = Modifier) {
+fun SetupAdminScreen(auth: AuthRepository, modifier: Modifier = Modifier, footer: @Composable ColumnScope.() -> Unit = {}) {
     var name by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
@@ -81,11 +81,13 @@ fun SetupAdminScreen(auth: AuthRepository, modifier: Modifier = Modifier) {
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().testTag("setup-create"),
         ) { Text(if (busy) "Creating…" else "Create admin account") }
+        footer()
     }
 }
 
+/** Sign-in form. [footer] is shown below it (debug builds use it). */
 @Composable
-fun LoginScreen(auth: AuthRepository, modifier: Modifier = Modifier) {
+fun LoginScreen(auth: AuthRepository, modifier: Modifier = Modifier, footer: @Composable ColumnScope.() -> Unit = {}) {
     var username by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
@@ -113,6 +115,7 @@ fun LoginScreen(auth: AuthRepository, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        footer()
     }
 }
 

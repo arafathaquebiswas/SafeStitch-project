@@ -17,3 +17,8 @@ captures/
 *.pem
 signing.properties
 keystore.properties
+
+# Debug-only demo account passwords (scripts/make-demo-accounts.sh). Never commit.
+demo-accounts.local.properties
+# Built APK/AAB copies (a debug APK carries the demo account passwords)
+deliverables/

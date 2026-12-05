@@ -1,6 +1,8 @@
+import hashlib
 import io
 import json
 import re
+import secrets
 import sqlite3
 import tempfile
 import unittest
@@ -37,12 +39,13 @@ class CampusWorkflows(unittest.TestCase):
         self.app=app_for(self.path,"http://localhost:8766")
         self.app.testing=True
         self.n=0
+        self.password=secrets.token_urlsafe(12)
         self.head,self.student,self.facilities,self.other,self.peer=[self.app.test_client() for _ in range(5)]
-        self.pair(self.head,invitation)
+        self.pair(self.head,invitation,"head.admin")
         self.post(self.head,"/staff",action="campus",name="South Campus")
-        self.pair(self.facilities,self.invite(self.head,"Facilities","institution",1))
-        self.pair(self.peer,self.invite(self.head,"Deputy","platform"))
-        self.pair(self.other,self.invite(self.peer,"South facilities","institution",2))
+        self.pair(self.facilities,self.invite(self.head,"Facilities","institution",1),"facilities")
+        self.pair(self.peer,self.invite(self.head,"Deputy","platform"),"deputy")
+        self.pair(self.other,self.invite(self.peer,"South facilities","institution",2),"south.facilities")
 
     def post(self,client,path,**fields):
         client.get("/")
@@ -51,8 +54,16 @@ class CampusWorkflows(unittest.TestCase):
         self.n+=1
         return client.post(path,data={"csrf":csrf,"request_id":str(self.n),**fields})
 
-    def pair(self,client,code):
-        self.assertEqual(self.post(client,"/device",invitation=code).status_code,303)
+    def activate(self,client,code,username,password=None):
+        password=password or self.password
+        return self.post(client,"/activate",invitation=code,username=username,password=password,confirm=password)
+
+    def pair(self,client,code,username=None):
+        self.n+=1
+        self.assertEqual(self.activate(client,code,username or "staff"+str(self.n)).status_code,303)
+
+    def sign_in(self,client,username,password=None):
+        return self.post(client,"/signin",username=username,password=password or self.password)
 
     def invite(self,client,name,role,campus=None):
         response=self.post(client,"/staff",name=name,action=role,campus=campus or "")
@@ -82,7 +93,7 @@ class CampusWorkflows(unittest.TestCase):
             initialize_head(self.path,"Second head","Other")
         code=self.invite(self.peer,"Another admin","platform")
         self.pair(self.app.test_client(),code)
-        self.assertEqual(self.post(self.student,"/device",invitation=code).status_code,403)
+        self.assertEqual(self.activate(self.student,code,"student.try").status_code,403)
         self.assertEqual(self.facilities.get("/staff").status_code,403)
         self.assertEqual(self.student.get("/dashboard").status_code,403)
         self.assertEqual(self.post(self.peer,"/staff/1/revoke").status_code,403)
@@ -92,6 +103,94 @@ class CampusWorkflows(unittest.TestCase):
             staff=con.execute("SELECT id FROM staff WHERE name='Facilities'").fetchone()[0]
         self.assertEqual(self.post(self.peer,"/staff/"+str(staff)+"/revoke").status_code,303)
         self.assertEqual(self.facilities.get("/dashboard").status_code,403)
+
+    def test_sign_in_and_out(self):
+        self.assertIn(b"Staff sign in",self.student.get("/").data)
+        self.assertIn(b"Campus owner \xc2\xb7 Head Admin",self.head.get("/").data)
+        self.assertIn(b"Facilities \xc2\xb7 Institution Administrator",self.facilities.get("/").data)
+        self.assertEqual(self.post(self.head,"/signout").status_code,303)
+        self.assertEqual(self.head.get("/staff").status_code,403)
+        self.assertIn(b"Staff sign in",self.head.get("/").data)
+        self.assertEqual(self.sign_in(self.head,"head.admin","wrong-password-1").status_code,401)
+        self.assertEqual(self.sign_in(self.head,"nobody.here").status_code,401)
+        self.assertEqual(self.sign_in(self.head,"HEAD.ADMIN").status_code,303)
+        self.assertEqual(self.head.get("/staff").status_code,200)
+        # Signing out on one phone leaves the person signed in on another.
+        laptop=self.app.test_client()
+        self.assertEqual(self.sign_in(laptop,"head.admin").status_code,303)
+        self.post(laptop,"/signout")
+        self.assertEqual(laptop.get("/staff").status_code,403)
+        self.assertEqual(self.head.get("/staff").status_code,200)
+        self.assertEqual(self.app.test_client().get("/device").status_code,302)
+
+    def test_lockout_after_wrong_passwords(self):
+        phone=self.app.test_client()
+        for _ in range(5):
+            self.assertEqual(self.sign_in(phone,"facilities","not-the-password").status_code,401)
+        self.assertEqual(self.sign_in(phone,"facilities").status_code,429)
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.execute("UPDATE staff SET locked=0 WHERE username='facilities'")
+        self.assertEqual(self.sign_in(phone,"facilities").status_code,303)
+
+    def test_activation_rules(self):
+        code=self.invite(self.head,"New admin","platform")
+        phone=self.app.test_client()
+        self.assertEqual(self.activate(phone,code,"x").status_code,400)
+        self.assertEqual(self.activate(phone,code,"new.admin","short").status_code,400)
+        self.assertEqual(self.post(phone,"/activate",invitation=code,username="new.admin",password=self.password,
+                                   confirm=self.password+"x").status_code,400)
+        self.assertEqual(self.activate(phone,code,"new.admin","new.admin").status_code,400)
+        self.assertEqual(self.activate(phone,code,"Deputy").status_code,400)
+        self.assertEqual(self.activate(phone,code,"new.admin").status_code,303)
+        self.assertEqual(self.activate(self.app.test_client(),code,"other.name").status_code,403)
+        with closing(sqlite3.connect(self.path)) as con:
+            stored=con.execute("SELECT password FROM staff WHERE username='new.admin'").fetchone()[0]
+        self.assertNotIn(self.password,stored)
+
+    def test_reset_revoke_and_password_change(self):
+        with closing(sqlite3.connect(self.path)) as con:
+            person=str(con.execute("SELECT id FROM staff WHERE username='facilities'").fetchone()[0])
+        r=self.post(self.peer,"/staff/"+person+"/reset")
+        self.assertEqual(r.status_code,200)
+        code=re.search(rb"<code data-invite>([^<]+)",r.data)[1].decode()
+        self.assertEqual(self.facilities.get("/dashboard").status_code,403)
+        self.assertEqual(self.sign_in(self.app.test_client(),"facilities").status_code,401)
+        fresh=self.password+"-new"
+        self.assertEqual(self.activate(self.facilities,code,"facilities",fresh).status_code,303)
+        self.assertEqual(self.facilities.get("/dashboard").status_code,200)
+        # A new password signs the person out on their other phones.
+        tablet=self.app.test_client()
+        self.assertEqual(self.sign_in(tablet,"facilities",fresh).status_code,303)
+        self.assertEqual(self.post(self.facilities,"/account",current="wrong-password",password=self.password,
+                                   confirm=self.password).status_code,400)
+        self.assertEqual(self.post(self.facilities,"/account",current=fresh,password=self.password,
+                                   confirm=self.password).status_code,303)
+        self.assertEqual(tablet.get("/dashboard").status_code,403)
+        self.assertEqual(self.facilities.get("/dashboard").status_code,200)
+        self.assertEqual(self.post(self.peer,"/staff/1/reset").status_code,403)
+        self.assertEqual(self.post(self.facilities,"/staff/"+person+"/reset").status_code,403)
+        self.assertEqual(self.post(self.peer,"/staff/"+person+"/revoke").status_code,303)
+        self.assertEqual(self.facilities.get("/dashboard").status_code,403)
+        self.assertEqual(self.sign_in(self.app.test_client(),"facilities").status_code,401)
+
+    def test_head_recovery_and_upgraded_phones(self):
+        code=initialize_head(self.path,"","",recover=True)
+        self.assertEqual(self.head.get("/staff").status_code,403)
+        self.assertEqual(self.sign_in(self.app.test_client(),"head.admin").status_code,401)
+        self.assertEqual(self.activate(self.head,code,"head.admin",self.password+"-2").status_code,303)
+        self.assertEqual(self.head.get("/staff").status_code,200)
+        # A phone authorized before staff sign-in existed stays signed in after the upgrade.
+        secret=secrets.token_urlsafe(24)
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.execute("INSERT INTO staff(name,role,campus,credential) VALUES('Old phone','institution',1,?)",
+                        (hashlib.sha256(secret.encode()).hexdigest(),))
+        app_for(self.path,"http://localhost:8766")
+        old=self.app.test_client()
+        old.set_cookie("campus_device",secret)
+        self.assertEqual(old.get("/dashboard").status_code,200)
+        self.assertIn(b"Choose your username and password",old.get("/account").data)
+        self.assertEqual(self.post(old,"/account",username="old.phone",password=self.password,confirm=self.password).status_code,303)
+        self.assertEqual(self.sign_in(self.app.test_client(),"old.phone").status_code,303)
 
     def test_moderation_and_versions(self):
         r=self.submit_plan(self.student)
